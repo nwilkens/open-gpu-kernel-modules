@@ -288,7 +288,7 @@ nv_devmap_sysmem(nv_illumos_file_private_t *nvifp, devmap_cookie_t dhp,
 }
 
 /* Find the "reg" register set that describes the BAR at config offset. */
-static int
+int
 nv_bar_rnumber(dev_info_t *dip, NvU32 bar_offset, uint_t *rnumber)
 {
     pci_regspec_t *regs;

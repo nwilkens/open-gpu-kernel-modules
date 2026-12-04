@@ -458,6 +458,7 @@ void nv_alloc_rele(nv_illumos_alloc_t *);
 
 /* nvidia_pci.c */
 int  nv_pci_map_bars(nv_illumos_state_t *);
+int  nv_bar_rnumber(dev_info_t *, NvU32, uint_t *);
 int  nv_pci_dip_bdf(dev_info_t *, NvU8 *, NvU8 *, NvU8 *);
 
 /* nvidia_registry.c */

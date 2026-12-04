@@ -34,6 +34,9 @@
 #include <sys/pci_cfgacc.h>
 #include <sys/pci_cap.h>
 #include <sys/pcie.h>
+#include <vm/hat.h>
+#include <vm/as.h>
+#include <vm/seg_kmem.h>
 
 #define NV_PCIE_CFG_MAX_OFFSET      0x1000
 
@@ -574,6 +577,44 @@ void NV_API_CALL os_pci_trigger_flr(void *handle)
     (void) pci_restore_config_regs(h->dip);
 }
 
+#if defined(__aarch64__)
+/*
+ * "assigned-addresses" holds PCI bus addresses, which a host bridge on
+ * aarch64 can translate to different CPU addresses.  The CPU address of a
+ * BAR is read back from a mapping of its first page.
+ */
+static int
+nv_pci_bar_cpu_address(dev_info_t *dip, uint_t bar_index, NvU64 *addr)
+{
+    ddi_device_acc_attr_t acc = {
+        DDI_DEVICE_ATTR_V0,
+        DDI_NEVERSWAP_ACC,
+        DDI_STRICTORDER_ACC
+    };
+    ddi_acc_handle_t handle;
+    uint_t rnumber;
+    caddr_t va;
+    pfn_t pfn;
+
+    if (nv_bar_rnumber(dip, NVRM_PCICFG_BAR_OFFSET(bar_index), &rnumber) !=
+        DDI_SUCCESS)
+        return (DDI_FAILURE);
+
+    if (ddi_regs_map_setup(dip, rnumber, &va, 0, MMU_PAGESIZE, &acc,
+            &handle) != DDI_SUCCESS)
+        return (DDI_FAILURE);
+
+    pfn = hat_getpfnum(kas.a_hat, va);
+    ddi_regs_map_free(&handle);
+
+    if (pfn == PFN_INVALID)
+        return (DDI_FAILURE);
+
+    *addr = mmu_ptob((NvU64)pfn) | (*addr & MMU_PAGEOFFSET);
+    return (DDI_SUCCESS);
+}
+#endif
+
 /*
  * Fill nv->bars[] from "assigned-addresses".  BAR0 is the register aperture;
  * the remaining memory BARs, in config-space order, are FB then IMEM, the
@@ -620,6 +661,19 @@ nv_pci_map_bars(nv_illumos_state_t *nvis)
         bar[idx].valid = (bar[idx].size != 0);
     }
     ddi_prop_free(regs);
+
+#if defined(__aarch64__)
+    for (i = 0; i < NVRM_PCICFG_NUM_BARS; i++)
+    {
+        if (bar[i].valid && nv_pci_bar_cpu_address(nvis->dip, i,
+                &bar[i].start) != DDI_SUCCESS)
+        {
+            dev_err(nvis->dip, CE_WARN, "cannot find the CPU address of BAR%u",
+                i);
+            return (ENXIO);
+        }
+    }
+#endif
 
     for (i = 0; i < NVRM_PCICFG_NUM_BARS; i++)
     {
