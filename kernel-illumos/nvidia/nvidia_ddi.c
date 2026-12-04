@@ -354,6 +354,7 @@ nv_attach_gpu(dev_info_t *dip)
     uint16_t vendor, device, subvendor, subdevice, cmd;
     uint8_t class, subclass;
     NvU8 bus, slot, func;
+    NvU32 domain;
     char name[32];
     int rc;
 
@@ -367,7 +368,8 @@ nv_attach_gpu(dev_info_t *dip)
     class = pci_config_get8(cfg, PCI_CONF_BASCLASS);
     subclass = pci_config_get8(cfg, PCI_CONF_SUBCLASS);
 
-    if (nv_pci_dip_bdf(dip, &bus, &slot, &func) != DDI_SUCCESS)
+    if (nv_pci_dip_bdf(dip, &bus, &slot, &func) != DDI_SUCCESS ||
+        nv_pci_dip_domain(dip, &domain) != DDI_SUCCESS)
     {
         pci_config_teardown(&cfg);
         return (DDI_FAILURE);
@@ -379,7 +381,7 @@ nv_attach_gpu(dev_info_t *dip)
         return (DDI_FAILURE);
     }
 
-    if (!rm_wait_for_bar_firewall(sp, 0, bus, slot, func, device, subdevice))
+    if (!rm_wait_for_bar_firewall(sp, domain, bus, slot, func, device, subdevice))
     {
         nv_printf(NV_DBG_ERRORS, "NVRM: failed to wait for bar firewall to lower\n");
         goto fail_early;
@@ -405,7 +407,7 @@ nv_attach_gpu(dev_info_t *dip)
     (void) memcpy(nv->cached_gpu_info.vbios_version, "??.??.??.??.??", 15);
 
     nv->os_state = nvis;
-    nv->pci_info.domain = 0;
+    nv->pci_info.domain = domain;
     nv->pci_info.bus = bus;
     nv->pci_info.slot = slot;
     nv->pci_info.function = func;

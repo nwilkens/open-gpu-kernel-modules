@@ -34,6 +34,9 @@
 #include <sys/pci_cfgacc.h>
 #include <sys/pci_cap.h>
 #include <sys/pcie.h>
+#if defined(__aarch64__)
+#include <sys/pcie_impl.h>
+#endif
 #include <vm/hat.h>
 #include <vm/as.h>
 #include <vm/seg_kmem.h>
@@ -44,6 +47,8 @@ typedef struct nv_pci_handle_s {
     list_node_t         link;
     dev_info_t         *dip;
     ddi_acc_handle_t    cfg;
+    dev_info_t         *rcdip;
+    NvU32               domain;
     uint16_t            bdf;
     NvU8                bus;
     NvU8                slot;
@@ -87,6 +92,77 @@ nv_pci_handles_fini(void)
     nv_pci_handles_ready = NV_FALSE;
 }
 
+#if defined(__aarch64__)
+/*
+ * Every PCI segment on aarch64 is a root complex with its own configuration
+ * space.  The domain number given to RM is an index into this table of the
+ * root complexes that have a device of ours below them.
+ */
+#define NV_PCI_MAX_DOMAINS  16
+static dev_info_t *nv_pci_domains[NV_PCI_MAX_DOMAINS];
+
+int
+nv_pci_dip_domain(dev_info_t *dip, NvU32 *domain)
+{
+    dev_info_t *rcdip;
+    NvU32 i;
+    int rv = DDI_FAILURE;
+
+    for (rcdip = dip; rcdip != NULL; rcdip = ddi_get_parent(rcdip))
+    {
+        if (ndi_port_type(rcdip, B_TRUE, DEVI_PORT_TYPE_PCIRC))
+            break;
+    }
+    if (rcdip == NULL)
+        return (DDI_FAILURE);
+
+    mutex_enter(&nv_pci_handles_lock);
+    for (i = 0; i < NV_PCI_MAX_DOMAINS; i++)
+    {
+        if (nv_pci_domains[i] == NULL)
+            nv_pci_domains[i] = rcdip;
+        if (nv_pci_domains[i] == rcdip)
+        {
+            *domain = i;
+            rv = DDI_SUCCESS;
+            break;
+        }
+    }
+    mutex_exit(&nv_pci_handles_lock);
+
+    return (rv);
+}
+
+static NvBool
+nv_pci_domain_rcdip(NvU32 domain, dev_info_t **rcdipp)
+{
+    dev_info_t *rcdip = NULL;
+
+    if (domain < NV_PCI_MAX_DOMAINS)
+    {
+        mutex_enter(&nv_pci_handles_lock);
+        rcdip = nv_pci_domains[domain];
+        mutex_exit(&nv_pci_handles_lock);
+    }
+    *rcdipp = rcdip;
+    return (rcdip != NULL);
+}
+#else
+int
+nv_pci_dip_domain(dev_info_t *dip, NvU32 *domain)
+{
+    *domain = 0;
+    return (DDI_SUCCESS);
+}
+
+static NvBool
+nv_pci_domain_rcdip(NvU32 domain, dev_info_t **rcdipp)
+{
+    *rcdipp = NULL;
+    return (domain == 0);
+}
+#endif
+
 /* Decode bus/device/function from the first "reg" entry of a PCI node. */
 int
 nv_pci_dip_bdf(dev_info_t *dip, NvU8 *bus, NvU8 *slot, NvU8 *func)
@@ -122,18 +198,21 @@ nv_pci_is_pci_function(dev_info_t *dip)
 }
 
 static nv_pci_handle_t *
-nv_pci_handle_create(dev_info_t *dip, NvU8 bus, NvU8 slot, NvU8 func)
+nv_pci_handle_create(dev_info_t *dip, NvU32 domain, NvU8 bus, NvU8 slot,
+    NvU8 func)
 {
     nv_pci_handle_t *h;
 
     h = kmem_zalloc(sizeof (*h), KM_SLEEP);
-    if (pci_config_setup(dip, &h->cfg) != DDI_SUCCESS)
+    if (!nv_pci_domain_rcdip(domain, &h->rcdip) ||
+        pci_config_setup(dip, &h->cfg) != DDI_SUCCESS)
     {
         kmem_free(h, sizeof (*h));
         return (NULL);
     }
 
     h->dip = dip;
+    h->domain = domain;
     h->bdf = PCI_GETBDF(bus, slot, func);
     h->bus = bus;
     h->slot = slot;
@@ -154,9 +233,11 @@ nv_pci_handle_for_dip(dev_info_t *dip)
     nv_pci_handle_t *h;
     nv_pci_handle_t *candidate;
     NvU8 bus, slot, func;
+    NvU32 domain;
     uint16_t bdf;
 
-    if (nv_pci_dip_bdf(dip, &bus, &slot, &func) != DDI_SUCCESS)
+    if (nv_pci_dip_bdf(dip, &bus, &slot, &func) != DDI_SUCCESS ||
+        nv_pci_dip_domain(dip, &domain) != DDI_SUCCESS)
         return (NULL);
     bdf = PCI_GETBDF(bus, slot, func);
 
@@ -173,7 +254,7 @@ nv_pci_handle_for_dip(dev_info_t *dip)
     mutex_exit(&nv_pci_handles_lock);
 
     ndi_hold_devi(dip);
-    candidate = nv_pci_handle_create(dip, bus, slot, func);
+    candidate = nv_pci_handle_create(dip, domain, bus, slot, func);
     if (candidate == NULL)
     {
         ndi_rele_devi(dip);
@@ -184,7 +265,7 @@ nv_pci_handle_for_dip(dev_info_t *dip)
     for (h = list_head(&nv_pci_handles); h != NULL;
          h = list_next(&nv_pci_handles, h))
     {
-        if (h->bdf == bdf)
+        if (h->bdf == bdf && h->domain == domain)
             break;
     }
     if (h == NULL)
@@ -234,17 +315,20 @@ void* NV_API_CALL os_pci_init_handle(
 {
     nv_pci_handle_t *h;
     nv_pci_handle_t *new_handle;
+    dev_info_t *rcdip;
     uint16_t bdf;
     uint16_t vendor_id;
 
-    if (!nv_may_sleep() || domain != 0 || slot >= 32 || function >= 8)
+    if (!nv_may_sleep() || slot >= 32 || function >= 8 ||
+        !nv_pci_domain_rcdip(domain, &rcdip))
         return NULL;
 
     mutex_enter(&nv_pci_handles_lock);
     for (h = list_head(&nv_pci_handles); h != NULL;
          h = list_next(&nv_pci_handles, h))
     {
-        if (h->bus == bus && h->slot == slot && h->func == function)
+        if (h->domain == domain && h->bus == bus && h->slot == slot &&
+            h->func == function)
             break;
     }
     mutex_exit(&nv_pci_handles_lock);
@@ -254,24 +338,27 @@ void* NV_API_CALL os_pci_init_handle(
         /* The PCI topology scan runs during attach.  Walking the device
          * tree here can select a function whose parent nexus is not ready. */
         bdf = PCI_GETBDF(bus, slot, function);
-        vendor_id = pci_cfgacc_get16(NULL, bdf, PCI_CONF_VENID);
+        vendor_id = pci_cfgacc_get16(rcdip, bdf, PCI_CONF_VENID);
         if (vendor_id == 0 || vendor_id == 0xffff)
             return NULL;
 
         new_handle = kmem_zalloc(sizeof (*new_handle), KM_SLEEP);
+        new_handle->rcdip = rcdip;
+        new_handle->domain = domain;
         new_handle->bdf = bdf;
         new_handle->bus = bus;
         new_handle->slot = slot;
         new_handle->func = function;
         new_handle->vendor = vendor_id;
-        new_handle->device = pci_cfgacc_get16(NULL, bdf,
+        new_handle->device = pci_cfgacc_get16(rcdip, bdf,
             PCI_CONF_DEVID);
 
         mutex_enter(&nv_pci_handles_lock);
         for (h = list_head(&nv_pci_handles); h != NULL;
              h = list_next(&nv_pci_handles, h))
         {
-            if (h->bus == bus && h->slot == slot && h->func == function)
+            if (h->domain == domain && h->bus == bus && h->slot == slot &&
+                h->func == function)
                 break;
         }
         if (h == NULL)
@@ -304,7 +391,7 @@ NV_STATUS NV_API_CALL os_pci_read_byte(void *handle, NvU32 offset, NvU8 *pReturn
     }
 
     *pReturnValue = h->cfg != NULL ? pci_config_get8(h->cfg, offset) :
-        pci_cfgacc_get8(NULL, h->bdf, offset);
+        pci_cfgacc_get8(h->rcdip, h->bdf, offset);
     return NV_OK;
 }
 
@@ -320,7 +407,7 @@ NV_STATUS NV_API_CALL os_pci_read_word(void *handle, NvU32 offset, NvU16 *pRetur
     }
 
     *pReturnValue = h->cfg != NULL ? pci_config_get16(h->cfg, offset) :
-        pci_cfgacc_get16(NULL, h->bdf, offset);
+        pci_cfgacc_get16(h->rcdip, h->bdf, offset);
     return NV_OK;
 }
 
@@ -336,7 +423,7 @@ NV_STATUS NV_API_CALL os_pci_read_dword(void *handle, NvU32 offset, NvU32 *pRetu
     }
 
     *pReturnValue = h->cfg != NULL ? pci_config_get32(h->cfg, offset) :
-        pci_cfgacc_get32(NULL, h->bdf, offset);
+        pci_cfgacc_get32(h->rcdip, h->bdf, offset);
     return NV_OK;
 }
 
@@ -350,7 +437,7 @@ NV_STATUS NV_API_CALL os_pci_write_byte(void *handle, NvU32 offset, NvU8 value)
     if (h->cfg != NULL)
         pci_config_put8(h->cfg, offset, value);
     else
-        pci_cfgacc_put8(NULL, h->bdf, offset, value);
+        pci_cfgacc_put8(h->rcdip, h->bdf, offset, value);
     return NV_OK;
 }
 
@@ -365,7 +452,7 @@ NV_STATUS NV_API_CALL os_pci_write_word(void *handle, NvU32 offset, NvU16 value)
     if (h->cfg != NULL)
         pci_config_put16(h->cfg, offset, value);
     else
-        pci_cfgacc_put16(NULL, h->bdf, offset, value);
+        pci_cfgacc_put16(h->rcdip, h->bdf, offset, value);
     return NV_OK;
 }
 
@@ -380,7 +467,7 @@ NV_STATUS NV_API_CALL os_pci_write_dword(void *handle, NvU32 offset, NvU32 value
     if (h->cfg != NULL)
         pci_config_put32(h->cfg, offset, value);
     else
-        pci_cfgacc_put32(NULL, h->bdf, offset, value);
+        pci_cfgacc_put32(h->rcdip, h->bdf, offset, value);
     return NV_OK;
 }
 
