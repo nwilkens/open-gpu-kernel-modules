@@ -44,6 +44,12 @@ Everything here builds and links, but nothing has run on a GPU yet.
 - Memory kept after a failed DMA unbind is charged to the global zone's
   project 0 and never freed.
 
+- On aarch64 the driver assumes that GPU DMA is cache coherent.
+  `nv_dma_cache_invalidate` acts only on mappings bound through the DMA
+  framework, and `os_flush_cpu_cache_all` is not supported.
+- aarch64 has no I/O ports. The port accessors log a warning and read as
+  all ones; RM calls them only for the x86 video BIOS.
+
 ## To report upstream
 
 - NVIDIA: `libspdm_encode_base64_with_newline` in

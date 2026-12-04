@@ -26,6 +26,21 @@ From the top of the repository:
 `ILLUMOS_SRC` defaults to `/opt/illumos-joyent-hdrs`. The modules are written
 to `kernel-illumos/_out/SunOS_x86_64/`.
 
+The modules also build for aarch64, against an illumos tree that has the
+arm64 port. A cross build names the target, the cross tools, the illumos
+link-editor that links aarch64 kernel modules, and the proto area that holds
+the generated kernel headers:
+
+    gmake modules TARGET_OS=SunOS TARGET_ARCH=aarch64 \
+        CC=aarch64-unknown-solaris2.11-gcc CXX=aarch64-unknown-solaris2.11-g++ \
+        LD=aarch64-unknown-solaris2.11-ld \
+        OBJCOPY=aarch64-unknown-solaris2.11-objcopy \
+        KMOD_LD=/path/to/onbld/bin/amd64/ld \
+        ILLUMOS_SRC=/path/to/illumos ILLUMOS_PROTO=/path/to/proto/root_aarch64
+
+The output is in `kernel-illumos/_out/SunOS_aarch64/`, and `modules_install`
+installs into `/kernel/drv/aarch64`.
+
 ## Installing
 
     gmake modules_install DESTDIR=/
