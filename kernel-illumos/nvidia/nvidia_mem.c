@@ -295,9 +295,18 @@ nv_alloc_dma_chunks(nv_state_t *nv, nv_illumos_alloc_t *at, NvU64 chunk_size)
     NvU64 page = 0;
     NvU32 nchunks, i;
     NvBool single;
+    NvBool try_contig;
 
     if (at->dip == NULL)
         return NV_ERR_INVALID_STATE;
+
+    /*
+     * RM gives the GSP of a Tegra PCI iGPU a heap by base and size, and
+     * expects the IOMMU to make it one range of device addresses.  Without
+     * an IOMMU only physically contiguous memory can do that.
+     */
+    try_contig = !at->flags.contig && at->num_pages > 1 && nv != NULL &&
+        nv->is_tegra_pci_igpu && !NV_GET_NVIS(nv)->dma_remap;
 
     single = at->flags.contig || chunk_size <= MMU_PAGESIZE;
     nchunks = single ? 1 : (NvU32)howmany(total, chunk_size);
@@ -328,7 +337,8 @@ nv_alloc_dma_chunks(nv_state_t *nv, nv_illumos_alloc_t *at, NvU64 chunk_size)
             else
             {
                 align = MMU_PAGESIZE;
-                sgllen = (int)MIN(at->num_pages, (NvU64)INT32_MAX);
+                sgllen = try_contig ? 1 :
+                    (int)MIN(at->num_pages, (NvU64)INT32_MAX);
             }
         }
         else
@@ -345,9 +355,19 @@ nv_alloc_dma_chunks(nv_state_t *nv, nv_illumos_alloc_t *at, NvU64 chunk_size)
             goto fail;
 
         if (ddi_dma_mem_alloc(c->dma_handle, (size_t)len, &nv_sysmem_acc_attr,
-                flags, waitfp, NULL, &c->kva, &real_len,
-                &c->acc_handle) != DDI_SUCCESS)
+                flags, (single && try_contig) ? DDI_DMA_DONTWAIT : waitfp, NULL,
+                &c->kva, &real_len, &c->acc_handle) != DDI_SUCCESS)
+        {
+            if (single && try_contig)
+            {
+                ddi_dma_free_handle(&c->dma_handle);
+                c->dma_handle = NULL;
+                try_contig = NV_FALSE;
+                i--;
+                continue;
+            }
             goto fail;
+        }
 
         c->len = (size_t)len;
 
