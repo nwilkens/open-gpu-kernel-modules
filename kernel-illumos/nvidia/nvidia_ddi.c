@@ -456,11 +456,19 @@ nv_attach_gpu(dev_info_t *dip)
         goto fail_locks;
     }
 
-    if (nv->regs->cpu_address == 0 || nv->regs->size == 0 ||
-        nv->fb->cpu_address == 0 || nv->fb->size == 0)
+    if (nv->regs->cpu_address == 0 || nv->regs->size == 0)
     {
         NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
-            "BAR0 or BAR1 has no address assigned; check BIOS PCI resource settings\n");
+            "BAR0 has no address assigned; check BIOS PCI resource settings\n");
+        goto fail_private;
+    }
+
+    /* A Tegra PCI iGPU has no framebuffer BAR. */
+    if (!nv->is_tegra_pci_igpu &&
+        (nv->fb->cpu_address == 0 || nv->fb->size == 0))
+    {
+        NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
+            "BAR1 has no address assigned; check BIOS PCI resource settings\n");
         goto fail_private;
     }
 
