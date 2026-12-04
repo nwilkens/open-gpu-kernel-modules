@@ -1,0 +1,25 @@
+[package]
+name = "nvsmi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+build = "build.rs"
+
+[dependencies]
+libc = "0.2"
+
+[build-dependencies]
+bindgen = "0.73"
+
+[lints.rust]
+warnings = "deny"
+unsafe_code = "deny"
+
+[profile.release]
+panic = "abort"
+strip = "debuginfo"
+# Without LTO the aarch64 link fails: illumos ld will not merge the .eh_frame
+# of rustc objects with the one in gcc's crtbegin.o.
+lto = true
+codegen-units = 1
