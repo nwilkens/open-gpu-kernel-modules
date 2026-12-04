@@ -175,6 +175,10 @@ nv_dma_limit(nv_state_t *nv)
     if (nv == NULL || (nv->flags & NV_FLAG_CONTROL))
         return 0xffffffffffffffffULL;
 
+    /* An IOMMU chooses the device address, so any page will do. */
+    if (NV_GET_NVIS(nv)->dma_remap)
+        return 0xffffffffffffffffULL;
+
     if (nv->force_dma32_alloc)
         return 0xffffffffULL;
 
