@@ -33,6 +33,7 @@
 
 extern const ddi_device_acc_attr_t nv_sysmem_acc_attr;
 
+NvU32       nv_sysmem_cache_type(NvU32 cache_type);
 uint_t      nv_cache_to_iomem(NvU32 cache_type);
 NvBool      nv_cache_type_valid(NvU32 cache_type);
 void        nv_dma_attr_init(ddi_dma_attr_t *attr, NvU64 addr_hi, NvU64 align,

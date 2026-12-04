@@ -57,10 +57,27 @@ const ddi_device_acc_attr_t nv_sysmem_acc_attr = {
     DDI_STRICTORDER_ACC
 };
 
+/*
+ * On aarch64 the uncached attributes select Device memory, which is for MMIO
+ * only: an unaligned access to it faults.  System memory that RM wants
+ * uncached is mapped as Normal non-cacheable memory, which is what the
+ * write-combined attributes select there.
+ */
+NvU32
+nv_sysmem_cache_type(NvU32 cache_type)
+{
+#if defined(__aarch64__)
+    if (cache_type != NV_MEMORY_CACHED)
+        return NV_MEMORY_WRITECOMBINED;
+#endif
+    return cache_type;
+}
+
+/* The ddi_dma_mem_alloc() and devmap_umem_setup() flag for system memory. */
 uint_t
 nv_cache_to_iomem(NvU32 cache_type)
 {
-    switch (cache_type)
+    switch (nv_sysmem_cache_type(cache_type))
     {
         case NV_MEMORY_CACHED:
             return IOMEM_DATA_CACHED;
@@ -358,7 +375,8 @@ nv_alloc_dma_chunks(nv_state_t *nv, nv_illumos_alloc_t *at, NvU64 chunk_size)
             goto fail;
         for (p = 0; p < at->num_pages; p++)
             phys[p] = at->page_table[p].phys_addr;
-        at->kva = nv_kmap_phys(phys, at->num_pages, NV_FALSE, at->cache_type);
+        at->kva = nv_kmap_phys(phys, at->num_pages, NV_FALSE,
+            nv_sysmem_cache_type(at->cache_type));
         kmem_free(phys, at->num_pages * sizeof (NvU64));
         if (at->kva == NULL)
             goto fail;
@@ -527,7 +545,8 @@ nv_alloc_kva(nv_illumos_alloc_t *at)
         for (i = 0; i < at->num_pages; i++)
             phys[i] = at->page_table[i].phys_addr;
 
-        va = nv_kmap_phys(phys, at->num_pages, NV_FALSE, at->cache_type);
+        va = nv_kmap_phys(phys, at->num_pages, NV_FALSE,
+            nv_sysmem_cache_type(at->cache_type));
         kmem_free(phys, at->num_pages * sizeof (NvU64));
         if (va == NULL)
             return NULL;

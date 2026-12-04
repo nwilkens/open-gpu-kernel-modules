@@ -180,7 +180,8 @@ NV_STATUS NV_API_CALL nv_dma_map_alloc(
     else
     {
         map->kva = nv_kmap_phys(va_array, page_count, contig,
-            (at != NULL) ? at->cache_type : NV_MEMORY_CACHED);
+            nv_sysmem_cache_type((at != NULL) ? at->cache_type :
+            NV_MEMORY_CACHED));
         if (map->kva == NULL)
         {
             kmem_free(map, sizeof (*map));
