@@ -249,7 +249,11 @@ static inline s64 ktime_to_ns(ktime_t kt)
 #define usleep_range(lo, hi)    linux_usleep_range(lo, hi)
 #define msleep(ms)              linux_msleep(ms)
 #define ssleep(s)               linux_msleep((s) * 1000)
+#if defined(__aarch64__)
+#define cpu_relax()             SMT_PAUSE()
+#else
 #define cpu_relax()             __asm__ __volatile__("pause" ::: "memory")
+#endif
 #define cond_resched()          ((void)0)
 #define schedule()              linux_schedule()
 #define yield()                 linux_schedule()

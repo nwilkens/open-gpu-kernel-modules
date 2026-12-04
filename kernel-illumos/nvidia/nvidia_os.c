@@ -539,7 +539,11 @@ NV_STATUS NV_API_CALL os_flush_user_cache(void)
 
 void NV_API_CALL os_flush_cpu_write_combine_buffer(void)
 {
+#if defined(__aarch64__)
+    __asm__ __volatile__("dsb st" ::: "memory");
+#else
     __asm__ __volatile__("sfence" ::: "memory");
+#endif
 }
 
 void NV_API_CALL os_dbg_init(void)
