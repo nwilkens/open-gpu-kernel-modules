@@ -69,10 +69,21 @@ pub fn check_version(
     (rc, api)
 }
 
-pub fn attach_gpu(dev: &File, gpu_id: u32) -> io::Result<()> {
-    let mut id: sys::NvU32 = gpu_id;
-    // SAFETY: the request is defined for an array of NvU32, here of one.
-    unsafe { ioctl(dev, sys::NVSMI_IOC_ATTACH_GPU, &mut id) }
+pub type CardInfo = [sys::nv_ioctl_card_info_t; sys::NV_MAX_DEVICES as usize];
+
+/// One entry per GPU the driver has attached; unused entries are not valid.
+/// The array is too large for the size field of an illumos ioctl command,
+/// so it goes through NV_ESC_IOCTL_XFER_CMD.
+pub fn card_info(dev: &File) -> io::Result<Box<CardInfo>> {
+    let mut cards: Box<CardInfo> = Box::new(sys::zeroed());
+    let mut xfer: sys::nv_ioctl_xfer_t = sys::zeroed();
+    xfer.cmd = sys::NV_ESC_CARD_INFO;
+    xfer.size = param_size::<CardInfo>();
+    xfer.ptr = std::ptr::from_mut(&mut *cards).cast();
+    // SAFETY: the request is the one defined for this type, and ptr points
+    // to size bytes that stay borrowed for the call.
+    unsafe { ioctl(dev, sys::NVSMI_IOC_XFER, &mut xfer) }?;
+    Ok(cards)
 }
 
 pub fn status_code(dev: &File, domain: u32, bus: u8, slot: u8) -> io::Result<u32> {

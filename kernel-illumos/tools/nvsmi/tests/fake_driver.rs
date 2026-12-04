@@ -151,10 +151,20 @@ fn version_mismatch_is_refused() {
 
 #[test]
 fn gpu_that_cannot_start() {
-    let run = nvsmi("attachfail", &[]);
+    let run = nvsmi("startfail", &[]);
     assert_eq!(run.code, Some(1));
     assert_eq!(line(&run, "adapter status:"), "NV_ERR_GPU_IS_LOST");
     assert!(run.stderr.contains("no GPU could be queried"));
+}
+
+#[test]
+fn bad_minor_number_is_rejected() {
+    let run = nvsmi("badminor", &[]);
+    assert_eq!(run.code, Some(1));
+    assert_eq!(
+        line(&run, "not available:"),
+        "invalid data from driver: minor number"
+    );
 }
 
 #[test]
@@ -172,7 +182,8 @@ fn verbose_traces_every_call() {
         "NV_ESC_CHECK_VERSION_STR",
         "NV_ESC_RM_ALLOC NV01_ROOT_CLIENT(0x41)",
         "NV0000_CTRL_CMD_GPU_GET_PROBED_IDS(0x214)",
-        "NV_ESC_ATTACH_GPUS_TO_FD gpuId=0x100: ok",
+        "NV_ESC_IOCTL_XFER_CMD NV_ESC_CARD_INFO gpuId=0x100: minor=0",
+        "open /dev/nvidia0: ok",
         "NV_ESC_RM_ALLOC NV20_SUBDEVICE_0(0x2080)",
         "NV2080_CTRL_CMD_GPU_GET_NAME_STRING(0x20800110)",
         "NV_ESC_RM_FREE hRoot=0xc1d00001 hParent=0x0 hObjectOld=0xc1d00001: NV_OK",

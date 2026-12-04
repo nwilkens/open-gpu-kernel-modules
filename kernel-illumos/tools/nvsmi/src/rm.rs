@@ -31,6 +31,7 @@ use crate::status::{Status, NV_ERR_NOT_SUPPORTED, NV_OK};
 use crate::sys::{self, Pod};
 
 pub const CTL_PATH: &str = "/dev/nvidiactl";
+const GPU_PATH_PREFIX: &str = "/dev/nvidia";
 pub const BUILD_VERSION: &str = env!("NVSMI_DRIVER_VERSION");
 
 #[derive(Clone, Copy)]
@@ -127,7 +128,7 @@ impl Rm {
     /// Opens the control node, checks that the driver is the version these
     /// bindings were generated from, and allocates the root client.
     pub fn open(verbose: bool) -> Result<Rm, String> {
-        let ctl = open_ctl().map_err(|e| format!("{CTL_PATH}: {e}"))?;
+        let ctl = open_rw(CTL_PATH).map_err(|e| format!("{CTL_PATH}: {e}"))?;
 
         let (rc, reply) = ffi::check_version(&ctl, BUILD_VERSION.as_bytes());
         let driver = c_text(reply.versionString.iter().map(|c| *c as u8));
@@ -247,20 +248,41 @@ impl Rm {
         result
     }
 
-    /// Starts the GPU if needed and keeps it running until the returned
-    /// file is closed.  A second control node open holds the reference, so
-    /// a GPU that fails to start does not affect the others.
-    pub fn attach(&self, gpu_id: u32) -> Result<File, RmError> {
-        let result = open_ctl().and_then(|hold| {
-            ffi::attach_gpu(&hold, gpu_id)?;
-            Ok(hold)
+    /// The minor number of the GPU's own device node.
+    fn gpu_minor(&self, gpu_id: u32) -> Result<u32, RmError> {
+        let result = ffi::card_info(&self.ctl).map_err(os_error).and_then(|cards| {
+            let card = cards
+                .iter()
+                .find(|c| c.valid != 0 && c.gpu_id == gpu_id)
+                .ok_or(RmError::Invalid("GPU is not in the card list"))?;
+            if card.minor_number >= sys::NV_MAX_DEVICES {
+                return Err(RmError::Invalid("minor number"));
+            }
+            Ok(card.minor_number)
         });
+        if self.verbose {
+            let outcome = match &result {
+                Ok(minor) => format!("minor={minor}"),
+                Err(e) => e.to_string(),
+            };
+            eprintln!("nvsmi: NV_ESC_IOCTL_XFER_CMD NV_ESC_CARD_INFO gpuId={gpu_id:#x}: {outcome}");
+        }
+        result
+    }
+
+    /// Opens the GPU's own device node, which starts the GPU if needed and
+    /// keeps it running until the file is closed.  RM allocates a device
+    /// only for a process that holds this node open.
+    pub fn open_gpu(&self, gpu_id: u32) -> Result<File, RmError> {
+        let minor = self.gpu_minor(gpu_id)?;
+        let path = format!("{GPU_PATH_PREFIX}{minor}");
+        let result = open_rw(&path);
         if self.verbose {
             let outcome = match &result {
                 Ok(_) => "ok".to_string(),
                 Err(e) => e.to_string(),
             };
-            eprintln!("nvsmi: NV_ESC_ATTACH_GPUS_TO_FD gpuId={gpu_id:#x}: {outcome}");
+            eprintln!("nvsmi: open {path}: {outcome}");
         }
         result.map_err(os_error)
     }
@@ -305,8 +327,8 @@ impl Drop for Object<'_> {
     }
 }
 
-fn open_ctl() -> io::Result<File> {
-    OpenOptions::new().read(true).write(true).open(CTL_PATH)
+fn open_rw(path: &str) -> io::Result<File> {
+    OpenOptions::new().read(true).write(true).open(path)
 }
 
 #[cfg(test)]

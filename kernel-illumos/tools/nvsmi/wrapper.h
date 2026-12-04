@@ -22,8 +22,8 @@
 enum nvsmi_ioc {
     NVSMI_IOC_CHECK_VERSION_STR = _IOWR(NV_IOCTL_MAGIC,
         NV_ESC_CHECK_VERSION_STR, nv_ioctl_rm_api_version_t),
-    NVSMI_IOC_ATTACH_GPU = _IOWR(NV_IOCTL_MAGIC,
-        NV_ESC_ATTACH_GPUS_TO_FD, NvU32),
+    NVSMI_IOC_XFER = _IOWR(NV_IOCTL_MAGIC,
+        NV_ESC_IOCTL_XFER_CMD, nv_ioctl_xfer_t),
     NVSMI_IOC_STATUS_CODE = _IOWR(NV_IOCTL_MAGIC,
         NV_ESC_STATUS_CODE, nv_ioctl_status_code_t),
     NVSMI_IOC_RM_ALLOC = _IOWR(NV_IOCTL_MAGIC,

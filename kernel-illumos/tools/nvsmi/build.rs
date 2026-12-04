@@ -30,6 +30,8 @@ use std::process::Command;
 const ABI_TYPES: &[&str] = &[
     "nv_ioctl_rm_api_version_t",
     "nv_ioctl_status_code_t",
+    "nv_ioctl_xfer_t",
+    "nv_ioctl_card_info_t",
     "NVOS00_PARAMETERS",
     "NVOS21_PARAMETERS",
     "NVOS54_PARAMETERS",
@@ -53,7 +55,7 @@ const IOCTLS: &[(&str, &str, &str)] = &[
         "NV_ESC_CHECK_VERSION_STR",
         "nv_ioctl_rm_api_version_t",
     ),
-    ("NVSMI_IOC_ATTACH_GPU", "NV_ESC_ATTACH_GPUS_TO_FD", "NvU32"),
+    ("NVSMI_IOC_XFER", "NV_ESC_IOCTL_XFER_CMD", "nv_ioctl_xfer_t"),
     (
         "NVSMI_IOC_STATUS_CODE",
         "NV_ESC_STATUS_CODE",
@@ -71,7 +73,9 @@ const IOCTLS: &[(&str, &str, &str)] = &[
 const VARS: &[&str] = &[
     "NV_IOCTL_MAGIC",
     "NV_ESC_CHECK_VERSION_STR",
-    "NV_ESC_ATTACH_GPUS_TO_FD",
+    "NV_ESC_IOCTL_XFER_CMD",
+    "NV_ESC_CARD_INFO",
+    "NV_MAX_DEVICES",
     "NV_ESC_STATUS_CODE",
     "NV_ESC_RM_ALLOC",
     "NV_ESC_RM_FREE",

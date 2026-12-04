@@ -36,6 +36,7 @@ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 pub unsafe trait Pod: Sized {}
 
 unsafe impl Pod for NvU32 {}
+unsafe impl<T: Pod, const N: usize> Pod for [T; N] {}
 
 include!(concat!(env!("OUT_DIR"), "/abi.rs"));
 

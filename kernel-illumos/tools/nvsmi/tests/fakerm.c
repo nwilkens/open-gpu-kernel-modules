@@ -54,6 +54,7 @@
 #include "ctrl/ctrl2080/ctrl2080thermal.h"
 
 #define CTL_PATH    "/dev/nvidiactl"
+#define GPU_PATH    "/dev/nvidia0"
 #define GPU_ID      0x100U
 #define H_CLIENT    0xc1d00001U
 #define H_DEVICE    0xcaf00001U
@@ -87,6 +88,18 @@ static int
 fake_open(const char *path)
 {
     int fd;
+
+    /* Like nv_is_gpu_accessible(), RM wants the GPU node open. */
+    if (strcmp(path, GPU_PATH) == 0)
+    {
+        if (mode_is("startfail"))
+        {
+            errno = EIO;
+            return (-1);
+        }
+        hold_fd = dup(STDERR_FILENO);
+        return (hold_fd);
+    }
 
     if (strcmp(path, CTL_PATH) != 0)
         return (-2);
@@ -160,7 +173,7 @@ alloc(int fd, NVOS21_PARAMETERS *a)
                 return;
             if (hold_fd == -1)
             {
-                a->status = NV_ERR_INVALID_DEVICE;
+                a->status = NV_ERR_INSUFFICIENT_PERMISSIONS;
                 return;
             }
             a->hObjectNew = H_DEVICE;
@@ -435,8 +448,8 @@ ioctl(int fd, int request, ...)
         case NV_ESC_CHECK_VERSION_STR:
             want = sizeof (nv_ioctl_rm_api_version_t);
             break;
-        case NV_ESC_ATTACH_GPUS_TO_FD:
-            want = sizeof (NvU32);
+        case NV_ESC_IOCTL_XFER_CMD:
+            want = sizeof (nv_ioctl_xfer_t);
             break;
         case NV_ESC_STATUS_CODE:
             want = sizeof (nv_ioctl_status_code_t);
@@ -465,13 +478,23 @@ ioctl(int fd, int request, ...)
         case NV_ESC_CHECK_VERSION_STR:
             version(arg, &err);
             break;
-        case NV_ESC_ATTACH_GPUS_TO_FD:
-            if (*(NvU32 *)arg != GPU_ID || fd == client_fd ||
-                hold_fd != -1 || mode_is("attachfail"))
+        case NV_ESC_IOCTL_XFER_CMD:
+        {
+            nv_ioctl_xfer_t *x = arg;
+            nv_ioctl_card_info_t *ci = (nv_ioctl_card_info_t *)x->ptr;
+
+            if (x->cmd != NV_ESC_CARD_INFO || x->size == 0 ||
+                x->size % sizeof (*ci) != 0)
+            {
                 err = EINVAL;
-            else
-                hold_fd = fd;
+                break;
+            }
+            (void) memset(ci, 0, x->size);
+            ci[0].valid = NV_TRUE;
+            ci[0].gpu_id = GPU_ID;
+            ci[0].minor_number = mode_is("badminor") ? 0xffffffffU : 0;
             break;
+        }
         case NV_ESC_STATUS_CODE:
             ((nv_ioctl_status_code_t *)arg)->status = NV_ERR_GPU_IS_LOST;
             break;

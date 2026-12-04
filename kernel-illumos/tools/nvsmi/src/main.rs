@@ -54,7 +54,7 @@ fn show_gpu(rm: &Rm, gpu_id: u32) -> bool {
     });
     println!("GPU {gpu_id:#x}  PCI {address}");
 
-    let _hold = match rm.attach(gpu_id) {
+    let _hold = match rm.open_gpu(gpu_id) {
         Ok(hold) => hold,
         Err(e) => {
             println!("  not available: {e}");
