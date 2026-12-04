@@ -28,17 +28,31 @@
 #ifndef _UVM_KPI_ATOMIC_H_
 #define _UVM_KPI_ATOMIC_H_
 
-/* x86 is TSO: acquire and release need only stop the compiler. */
 #define mb()                    membar_enter()
 #define rmb()                   membar_consumer()
 #define wmb()                   membar_producer()
 #define smp_mb()                membar_enter()
 #define smp_rmb()               membar_consumer()
 #define smp_wmb()               membar_producer()
+#if defined(__aarch64__)
+/*
+ * aarch64 is weakly ordered, and the illumos atomics are exclusive-access
+ * loops that do not order the accesses around them.  Linux atomics that
+ * return a value are full barriers, so those here end with one.
+ */
+#define smp_mb__before_atomic() membar_enter()
+#define smp_mb__after_atomic()  membar_enter()
+#define smp_load_acquire(p)     __atomic_load_n((p), __ATOMIC_ACQUIRE)
+#define smp_store_release(p, v) __atomic_store_n((p), (v), __ATOMIC_RELEASE)
+#define linux_atomic_mb()       membar_enter()
+#else
+/* x86 is TSO: acquire and release need only stop the compiler. */
 #define smp_mb__before_atomic() barrier()
 #define smp_mb__after_atomic()  barrier()
 #define smp_load_acquire(p)     ({ typeof(*(p)) __v = READ_ONCE(*(p)); barrier(); __v; })
 #define smp_store_release(p, v) do { barrier(); WRITE_ONCE(*(p), (v)); } while (0)
+#define linux_atomic_mb()       ((void)0)
+#endif
 
 #define ATOMIC_INIT(i)          { (i) }
 #define ATOMIC64_INIT(i)        { (i) }
@@ -53,7 +67,10 @@
 
 static inline int atomic_add_return(int i, atomic_t *v)
 {
-    return (int)atomic_add_32_nv((volatile uint32_t *)&v->counter, i);
+    int r = (int)atomic_add_32_nv((volatile uint32_t *)&v->counter, i);
+
+    linux_atomic_mb();
+    return r;
 }
 
 #define atomic_sub_return(i, v) atomic_add_return(-(i), v)
@@ -68,14 +85,20 @@ static inline int atomic_add_return(int i, atomic_t *v)
 
 static inline int atomic_cmpxchg(atomic_t *v, int old, int new)
 {
-    return (int)atomic_cas_32((volatile uint32_t *)&v->counter,
+    int r = (int)atomic_cas_32((volatile uint32_t *)&v->counter,
         (uint32_t)old, (uint32_t)new);
+
+    linux_atomic_mb();
+    return r;
 }
 
 static inline int atomic_xchg(atomic_t *v, int new)
 {
-    return (int)atomic_swap_32((volatile uint32_t *)&v->counter,
+    int r = (int)atomic_swap_32((volatile uint32_t *)&v->counter,
         (uint32_t)new);
+
+    linux_atomic_mb();
+    return r;
 }
 
 static inline int atomic_dec_if_positive(atomic_t *v)
@@ -93,7 +116,10 @@ static inline int atomic_dec_if_positive(atomic_t *v)
 
 static inline s64 atomic64_add_return(s64 i, atomic64_t *v)
 {
-    return (s64)atomic_add_64_nv((volatile uint64_t *)&v->counter, i);
+    s64 r = (s64)atomic_add_64_nv((volatile uint64_t *)&v->counter, i);
+
+    linux_atomic_mb();
+    return r;
 }
 
 #define atomic64_sub_return(i, v)   atomic64_add_return(-(i), v)
@@ -107,19 +133,28 @@ static inline s64 atomic64_add_return(s64 i, atomic64_t *v)
 
 static inline s64 atomic64_cmpxchg(atomic64_t *v, s64 old, s64 new)
 {
-    return (s64)atomic_cas_64((volatile uint64_t *)&v->counter,
+    s64 r = (s64)atomic_cas_64((volatile uint64_t *)&v->counter,
         (uint64_t)old, (uint64_t)new);
+
+    linux_atomic_mb();
+    return r;
 }
 
 static inline s64 atomic64_xchg(atomic64_t *v, s64 new)
 {
-    return (s64)atomic_swap_64((volatile uint64_t *)&v->counter,
+    s64 r = (s64)atomic_swap_64((volatile uint64_t *)&v->counter,
         (uint64_t)new);
+
+    linux_atomic_mb();
+    return r;
 }
 
 static inline long atomic_long_add_return(long i, atomic_long_t *v)
 {
-    return (long)atomic_add_long_nv((volatile ulong_t *)&v->counter, i);
+    long r = (long)atomic_add_long_nv((volatile ulong_t *)&v->counter, i);
+
+    linux_atomic_mb();
+    return r;
 }
 
 #define atomic_long_add(i, v)       ((void)atomic_long_add_return(i, v))
@@ -131,14 +166,20 @@ static inline long atomic_long_add_return(long i, atomic_long_t *v)
 
 static inline long atomic_long_cmpxchg(atomic_long_t *v, long old, long new)
 {
-    return (long)atomic_cas_ulong((volatile ulong_t *)&v->counter,
+    long r = (long)atomic_cas_ulong((volatile ulong_t *)&v->counter,
         (ulong_t)old, (ulong_t)new);
+
+    linux_atomic_mb();
+    return r;
 }
 
 static inline long atomic_long_xchg(atomic_long_t *v, long new)
 {
-    return (long)atomic_swap_ulong((volatile ulong_t *)&v->counter,
+    long r = (long)atomic_swap_ulong((volatile ulong_t *)&v->counter,
         (ulong_t)new);
+
+    linux_atomic_mb();
+    return r;
 }
 
 #define atomic_long_read_acquire(v)     smp_load_acquire(&(v)->counter)
@@ -146,12 +187,15 @@ static inline long atomic_long_xchg(atomic_long_t *v, long new)
 
 #define cmpxchg(p, o, n)                                                    \
     ({                                                                      \
+        typeof(*(p)) __r;                                                   \
         BUILD_BUG_ON(sizeof(*(p)) != 4 && sizeof(*(p)) != 8);               \
-        (typeof(*(p)))((sizeof(*(p)) == 8) ?                                \
+        __r = (typeof(*(p)))((sizeof(*(p)) == 8) ?                          \
             atomic_cas_64((volatile uint64_t *)(p), (uint64_t)(o),          \
                 (uint64_t)(n)) :                                            \
             atomic_cas_32((volatile uint32_t *)(p), (uint32_t)(o),          \
                 (uint32_t)(n)));                                            \
+        linux_atomic_mb();                                                  \
+        __r;                                                                \
     })
 
 /* Bit operations on arrays of unsigned long. */
@@ -181,14 +225,20 @@ static inline void change_bit(long nr, volatile unsigned long *addr)
 
 static inline int test_and_set_bit(long nr, volatile unsigned long *addr)
 {
-    return atomic_set_long_excl((volatile ulong_t *)&addr[BIT_WORD(nr)],
+    int r = atomic_set_long_excl((volatile ulong_t *)&addr[BIT_WORD(nr)],
         (uint_t)(nr % BITS_PER_LONG)) != 0;
+
+    linux_atomic_mb();
+    return r;
 }
 
 static inline int test_and_clear_bit(long nr, volatile unsigned long *addr)
 {
-    return atomic_clear_long_excl((volatile ulong_t *)&addr[BIT_WORD(nr)],
+    int r = atomic_clear_long_excl((volatile ulong_t *)&addr[BIT_WORD(nr)],
         (uint_t)(nr % BITS_PER_LONG)) == 0;
+
+    linux_atomic_mb();
+    return r;
 }
 
 static inline void __set_bit(long nr, volatile unsigned long *addr)
