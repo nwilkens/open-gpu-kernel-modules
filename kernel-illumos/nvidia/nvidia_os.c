@@ -526,6 +526,55 @@ void NV_API_CALL os_log_error(const char *fmt, va_list ap)
     vcmn_err(CE_WARN, fmt, ap);
 }
 
+#if defined(__aarch64__)
+/*
+ * The aarch64 kernel has no I/O port space and no inb() or outb().  RM uses
+ * ports only to run an x86 video BIOS, which it sets up on x86 alone, so
+ * these are not reached.  A read returns what an unclaimed port does.
+ */
+static void
+nv_io_port_absent(NvU32 address)
+{
+    static volatile uint32_t warned;
+
+    if (atomic_swap_32(&warned, 1) == 0)
+        cmn_err(CE_WARN, "NVRM: access to I/O port 0x%x, but this platform "
+            "has no I/O ports", address);
+}
+
+void NV_API_CALL os_io_write_byte(NvU32 address, NvU8 value)
+{
+    nv_io_port_absent(address);
+}
+
+void NV_API_CALL os_io_write_word(NvU32 address, NvU16 value)
+{
+    nv_io_port_absent(address);
+}
+
+void NV_API_CALL os_io_write_dword(NvU32 address, NvU32 value)
+{
+    nv_io_port_absent(address);
+}
+
+NvU8 NV_API_CALL os_io_read_byte(NvU32 address)
+{
+    nv_io_port_absent(address);
+    return 0xff;
+}
+
+NvU16 NV_API_CALL os_io_read_word(NvU32 address)
+{
+    nv_io_port_absent(address);
+    return 0xffff;
+}
+
+NvU32 NV_API_CALL os_io_read_dword(NvU32 address)
+{
+    nv_io_port_absent(address);
+    return 0xffffffff;
+}
+#else
 void NV_API_CALL os_io_write_byte(NvU32 address, NvU8 value)
 {
     outb((int)address, value);
@@ -555,6 +604,7 @@ NvU32 NV_API_CALL os_io_read_dword(NvU32 address)
 {
     return inl((int)address);
 }
+#endif
 
 /*
  * Map a physical range (typically a BAR) into kernel virtual space.
