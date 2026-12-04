@@ -163,6 +163,31 @@ nv_pci_domain_rcdip(NvU32 domain, dev_info_t **rcdipp)
 }
 #endif
 
+/*
+ * RM probes every bus number of a domain by BDF.  Config space exists only
+ * for the buses the host bridge decodes, and an access outside them lands on
+ * whatever follows the ECAM region.
+ */
+static NvBool
+nv_pci_bus_in_range(dev_info_t *rcdip, NvU8 bus)
+{
+    int *range;
+    uint_t nelem;
+    NvBool ok;
+
+    if (rcdip == NULL)
+        return (NV_TRUE);
+
+    if (ddi_prop_lookup_int_array(DDI_DEV_T_ANY, rcdip, DDI_PROP_DONTPASS,
+            "bus-range", &range, &nelem) != DDI_PROP_SUCCESS)
+        return (NV_FALSE);
+
+    ok = (nelem >= 2 && bus >= range[0] && bus <= range[1]);
+    ddi_prop_free(range);
+
+    return (ok);
+}
+
 /* Decode bus/device/function from the first "reg" entry of a PCI node. */
 int
 nv_pci_dip_bdf(dev_info_t *dip, NvU8 *bus, NvU8 *slot, NvU8 *func)
@@ -321,6 +346,9 @@ void* NV_API_CALL os_pci_init_handle(
 
     if (!nv_may_sleep() || slot >= 32 || function >= 8 ||
         !nv_pci_domain_rcdip(domain, &rcdip))
+        return NULL;
+
+    if (!nv_pci_bus_in_range(rcdip, bus))
         return NULL;
 
     mutex_enter(&nv_pci_handles_lock);
