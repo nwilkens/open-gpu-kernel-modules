@@ -116,6 +116,15 @@ ifeq ($(TARGET_ARCH),aarch64)
   CONDITIONAL_CFLAGS += $(call TEST_CC_ARG, -mno-outline-atomics)
 endif
 
+# The illumos aarch64 kernel loads module text and data more than 4 GB apart,
+# so it builds with the large code model (aarch64_STAND_FLAGS in
+# usr/src/Makefile.master).
+ifeq ($(TARGET_OS)-$(TARGET_ARCH),SunOS-aarch64)
+  CFLAGS += -mcmodel=large
+  CFLAGS += -mstrict-align
+  CFLAGS += -fno-asynchronous-unwind-tables
+endif
+
 ifeq ($(TARGET_ARCH),riscv64)
   CFLAGS += -march=rv64imac_zicsr_zifencei
   CFLAGS += -mabi=lp64
