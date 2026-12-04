@@ -165,8 +165,81 @@ NvS32 NV_API_CALL os_string_compare(const char *str1, const char *str2)
     return strcmp(str1, str2);
 }
 
+#if defined(__aarch64__)
+/*
+ * BARs mapped uncached are Device memory on aarch64, where an unaligned
+ * access faults, and the kernel's memcpy() and memset() make unaligned
+ * accesses.  Device mappings come from the kernel heap like any allocation,
+ * so the bounds of every device mapping made so far select the copy that is
+ * safe for them.  That copy is also correct for ordinary memory.
+ */
+static volatile ulong_t nv_devmem_lo = ULONG_MAX;
+static volatile ulong_t nv_devmem_hi;
+
+static void
+nv_devmem_note(void *va, size_t len)
+{
+    ulong_t lo = (ulong_t)(uintptr_t)va;
+    ulong_t hi = lo + len;
+    ulong_t cur;
+
+    while ((cur = nv_devmem_lo) > lo &&
+        atomic_cas_ulong(&nv_devmem_lo, cur, lo) != cur)
+        continue;
+    while ((cur = nv_devmem_hi) < hi &&
+        atomic_cas_ulong(&nv_devmem_hi, cur, hi) != cur)
+        continue;
+}
+
+static NvBool
+nv_is_devmem(const void *p)
+{
+    ulong_t a = (ulong_t)(uintptr_t)p;
+
+    return (a >= nv_devmem_lo && a < nv_devmem_hi) ? NV_TRUE : NV_FALSE;
+}
+
+static void
+nv_devmem_copy(void *dst, const void *src, size_t n)
+{
+    volatile uint8_t *d = dst;
+    const volatile uint8_t *s = src;
+
+    if ((((uintptr_t)d ^ (uintptr_t)s) & 7) == 0)
+    {
+        for (; n != 0 && ((uintptr_t)d & 7) != 0; n--)
+            *d++ = *s++;
+        for (; n >= 8; n -= 8, d += 8, s += 8)
+            *(volatile uint64_t *)d = *(const volatile uint64_t *)s;
+    }
+    for (; n != 0; n--)
+        *d++ = *s++;
+}
+
+static void
+nv_devmem_set(void *dst, uint8_t c, size_t n)
+{
+    volatile uint8_t *d = dst;
+    uint64_t v = 0x0101010101010101ULL * c;
+
+    for (; n != 0 && ((uintptr_t)d & 7) != 0; n--)
+        *d++ = c;
+    for (; n >= 8; n -= 8, d += 8)
+        *(volatile uint64_t *)d = v;
+    for (; n != 0; n--)
+        *d++ = c;
+}
+#endif
+
 void *NV_API_CALL os_mem_copy(void *dst, const void *src, NvU32 length)
 {
+#if defined(__aarch64__)
+    if (nv_is_devmem(dst) || nv_is_devmem(src))
+    {
+        nv_devmem_copy(dst, src, length);
+        return dst;
+    }
+#endif
     return memcpy(dst, src, length);
 }
 
@@ -182,6 +255,13 @@ NV_STATUS NV_API_CALL os_memcpy_to_user(void *to, const void *from, NvU32 n)
 
 void* NV_API_CALL os_mem_set(void *dst, NvU8 c, NvU32 length)
 {
+#if defined(__aarch64__)
+    if (nv_is_devmem(dst))
+    {
+        nv_devmem_set(dst, c, length);
+        return dst;
+    }
+#endif
     return memset(dst, c, length);
 }
 
@@ -518,7 +598,17 @@ void* NV_API_CALL os_map_kernel_space(NvU64 start, NvU64 size_bytes, NvU32 mode)
             return NULL;
     }
 
+#if defined(__aarch64__)
+    {
+        void *va = gfxp_map_kernel_space(start, (size_t)size_bytes, gfxp_mode);
+
+        if (va != NULL && gfxp_mode == GFXP_MEMORY_UNCACHED)
+            nv_devmem_note(va, (size_t)size_bytes);
+        return va;
+    }
+#else
     return gfxp_map_kernel_space(start, (size_t)size_bytes, gfxp_mode);
+#endif
 }
 
 void NV_API_CALL os_unmap_kernel_space(void *addr, NvU64 size_bytes)
