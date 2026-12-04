@@ -34,6 +34,8 @@
 #include <sys/uio.h>
 #include <sys/file.h>
 #include <sys/sunndi.h>
+#include <sys/autoconf.h>
+#include <sys/ddi_impldefs.h>
 #include <sys/gfx_private.h>
 
 static NvBool os_verify_checksum(const NvU8 *pMappedAddr, NvU32 length)
@@ -259,10 +261,27 @@ os_nvswitch_walk(dev_info_t *dip, void *arg)
 NvBool NV_API_CALL os_is_nvswitch_present(void)
 {
     NvBool found = NV_FALSE;
+    major_t major = ddi_name_to_major("nvidia");
+    struct devnames *dnp;
+    dev_info_t *dip;
 
-    ndi_devi_enter(ddi_root_node());
-    ddi_walk_devs(ddi_get_child(ddi_root_node()), os_nvswitch_walk, &found);
-    ndi_devi_exit(ddi_root_node());
+    if (major == DDI_MAJOR_T_NONE)
+        return NV_FALSE;
+
+    /*
+     * RM asks this while a GPU attaches, when the attaching thread holds
+     * its parent node and a walk of the devinfo tree would wait on that
+     * node forever.  An NVSwitch binds to this driver, so the driver's
+     * own instance list has every candidate.
+     */
+    dnp = &devnamesp[major];
+    LOCK_DEV_OPS(&dnp->dn_lock);
+    for (dip = dnp->dn_head; dip != NULL; dip = ddi_get_next(dip))
+    {
+        if (os_nvswitch_walk(dip, &found) == DDI_WALK_TERMINATE)
+            break;
+    }
+    UNLOCK_DEV_OPS(&dnp->dn_lock);
 
     return found;
 }
