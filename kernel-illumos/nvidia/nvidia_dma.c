@@ -386,9 +386,19 @@ void NV_API_CALL nv_dma_unmap_peer(
     nv_dma_unmap_mmio(dma_dev, page_count, va);
 }
 
-/* x86 DMA is cache coherent. */
+/*
+ * x86 DMA is cache coherent.  On aarch64 the rootnex invalidates the CPU
+ * caches for a bound handle.  A mapping made without DMA remapping has no
+ * handle and is left alone.
+ */
 void NV_API_CALL nv_dma_cache_invalidate(nv_dma_device_t *dma_dev, void *priv)
 {
+#if defined(__aarch64__)
+    nv_dma_map_t *map = priv;
+
+    if (map != NULL && map->handle != NULL)
+        (void) ddi_dma_sync(map->handle, 0, 0, DDI_DMA_SYNC_FORKERNEL);
+#endif
 }
 
 /* There is no device pagemap (ZONE_DEVICE) equivalent on illumos. */
