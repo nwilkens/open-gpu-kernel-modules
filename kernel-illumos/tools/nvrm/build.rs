@@ -46,25 +46,51 @@ const ABI_TYPES: &[&str] = &[
     "NV2080_CTRL_PERF_GET_GPUMON_PERFMON_UTIL_SAMPLES_V2_PARAMS",
     "NV2080_CTRL_GPU_GET_PIDS_PARAMS",
     "NV2080_CTRL_GPU_GET_PID_INFO_PARAMS",
+    "NV0000_CTRL_GPU_GET_UUID_FROM_GPU_ID_PARAMS",
+];
+
+/// UVM ioctls.  The argument type of each is the name with _PARAMS added;
+/// UVM copies sizeof of that type and carries no size in the command.
+const UVM_CALLS: &[&str] = &[
+    "UVM_INITIALIZE",
+    "UVM_REGISTER_GPU",
+    "UVM_UNREGISTER_GPU",
+    "UVM_TEST_GET_GPU_REF_COUNT",
+    "UVM_TEST_PMM_QUERY",
+    "UVM_TEST_PMM_QUERY_PMA_STATS",
+    "UVM_TEST_GET_GPU_TIME",
+    "UVM_TEST_RNG_SANITY",
+    "UVM_TEST_RB_TREE_DIRECTED",
+    "UVM_TEST_RANGE_TREE_DIRECTED",
+    "UVM_TEST_RANGE_ALLOCATOR_SANITY",
+    "UVM_TEST_PERF_UTILS_SANITY",
+    "UVM_TEST_KVMALLOC",
+    "UVM_TEST_PAGE_TREE",
+    "UVM_TEST_RM_MEM_SANITY",
+    "UVM_TEST_HOST_SANITY",
+    "UVM_TEST_TRACKER_SANITY",
+    "UVM_TEST_PUSH_SANITY",
+    "UVM_TEST_CE_SANITY",
+    "UVM_TEST_MEM_SANITY",
 ];
 
 /// (ioctl constant from wrapper.h, escape number, argument type)
 const IOCTLS: &[(&str, &str, &str)] = &[
     (
-        "NVSMI_IOC_CHECK_VERSION_STR",
+        "NVRM_IOC_CHECK_VERSION_STR",
         "NV_ESC_CHECK_VERSION_STR",
         "nv_ioctl_rm_api_version_t",
     ),
-    ("NVSMI_IOC_XFER", "NV_ESC_IOCTL_XFER_CMD", "nv_ioctl_xfer_t"),
+    ("NVRM_IOC_XFER", "NV_ESC_IOCTL_XFER_CMD", "nv_ioctl_xfer_t"),
     (
-        "NVSMI_IOC_STATUS_CODE",
+        "NVRM_IOC_STATUS_CODE",
         "NV_ESC_STATUS_CODE",
         "nv_ioctl_status_code_t",
     ),
-    ("NVSMI_IOC_RM_ALLOC", "NV_ESC_RM_ALLOC", "NVOS21_PARAMETERS"),
-    ("NVSMI_IOC_RM_FREE", "NV_ESC_RM_FREE", "NVOS00_PARAMETERS"),
+    ("NVRM_IOC_RM_ALLOC", "NV_ESC_RM_ALLOC", "NVOS21_PARAMETERS"),
+    ("NVRM_IOC_RM_FREE", "NV_ESC_RM_FREE", "NVOS00_PARAMETERS"),
     (
-        "NVSMI_IOC_RM_CONTROL",
+        "NVRM_IOC_RM_CONTROL",
         "NV_ESC_RM_CONTROL",
         "NVOS54_PARAMETERS",
     ),
@@ -89,6 +115,7 @@ const VARS: &[&str] = &[
     "NV0000_CTRL_CMD_GPU_GET_PROBED_IDS",
     "NV0000_CTRL_CMD_GPU_GET_PCI_INFO",
     "NV0000_CTRL_CMD_GPU_GET_ID_INFO_V2",
+    "NV0000_CTRL_CMD_GPU_GET_UUID_FROM_GPU_ID",
     "NV2080_CTRL_CMD_GPU_GET_NAME_STRING",
     "NV2080_CTRL_CMD_FB_GET_INFO_V2",
     "NV2080_CTRL_FB_INFO_MAX_LIST_SIZE",
@@ -194,7 +221,7 @@ fn cc_values(
 ) -> Vec<u64> {
     let mut src = format!("#include \"{}\"\n", wrapper.display());
     for (name, expr) in exprs {
-        writeln!(src, "const unsigned long long nvsmi_abi_{name} = {expr};").unwrap();
+        writeln!(src, "const unsigned long long nvrm_abi_{name} = {expr};").unwrap();
     }
     let c = out.join("abi_check.c");
     let s = out.join("abi_check.s");
@@ -214,7 +241,7 @@ fn cc_values(
     exprs
         .iter()
         .map(|(name, _)| {
-            let label = format!("nvsmi_abi_{name}:");
+            let label = format!("nvrm_abi_{name}:");
             let at = lines
                 .iter()
                 .position(|l| *l == label)
@@ -253,15 +280,26 @@ fn main() {
         sdk_inc.clone(),
         nv_root.join("kernel-open/common/inc"),
         nv_root.join("src/nvidia/arch/nvalloc/unix/include"),
+        nv_root.join("kernel-open/nvidia-uvm"),
     ];
     let include_args: Vec<String> = includes
         .iter()
         .map(|d| format!("-I{}", d.display()))
         .collect();
-    let wrapper = manifest.join("wrapper.h");
+    println!("cargo:rerun-if-changed=wrapper.h");
+    let mut header = format!(
+        "#include \"{}\"\nenum nvrm_uvm_ioc {{\n",
+        manifest.join("wrapper.h").display()
+    );
+    for call in UVM_CALLS {
+        writeln!(header, "    NVRM_UVM_IOC_{call} = {call},").unwrap();
+    }
+    header.push_str("};\n");
+    let wrapper = out.join("nvrm_gen.h");
+    fs::write(&wrapper, header).unwrap();
 
     println!(
-        "cargo:rustc-env=NVSMI_DRIVER_VERSION={}",
+        "cargo:rustc-env=NVRM_DRIVER_VERSION={}",
         driver_version(&nv_root)
     );
     status_table(&sdk_inc, &out);
@@ -275,10 +313,13 @@ fn main() {
         .derive_debug(false)
         .derive_default(false)
         .prepend_enum_name(false)
-        .allowlist_type("nvsmi_.*")
+        .allowlist_type("nvrm_.*")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()));
     for t in ABI_TYPES {
         builder = builder.allowlist_type(format!("^{t}$"));
+    }
+    for call in UVM_CALLS {
+        builder = builder.allowlist_type(format!("^{call}_PARAMS$"));
     }
     for v in VARS {
         builder = builder.allowlist_var(format!("^{v}$"));
@@ -304,9 +345,16 @@ fn main() {
             .iter()
             .map(|(ioc, _, _)| (ioc.to_string(), format!("(unsigned int){ioc}"))),
     );
+    for call in UVM_CALLS {
+        exprs.push((
+            format!("sizeof_{call}_PARAMS"),
+            format!("sizeof ({call}_PARAMS)"),
+        ));
+        exprs.push((format!("ioc_{call}"), call.to_string()));
+    }
     exprs.push((
-        "NVSMI_PERFMON_UTIL_BUFFER_SIZE".into(),
-        "NVSMI_PERFMON_UTIL_BUFFER_SIZE".into(),
+        "NVRM_PERFMON_UTIL_BUFFER_SIZE".into(),
+        "NVRM_PERFMON_UTIL_BUFFER_SIZE".into(),
     ));
     let values = cc_values(&cc, &cflags, &wrapper, &exprs, &out);
 
@@ -331,9 +379,26 @@ fn main() {
         )
         .unwrap();
     }
+    let uvm_values = &values[ABI_TYPES.len() + IOCTLS.len()..];
+    for (call, value) in UVM_CALLS.iter().zip(uvm_values.chunks(2)) {
+        let (size, request) = (value[0], value[1]);
+        writeln!(
+            abi,
+            "unsafe impl Pod for {call}_PARAMS {{}}\n\
+             const _: () = assert!(core::mem::size_of::<{call}_PARAMS>() == {size});\n\
+             const _: () = assert!(NVRM_UVM_IOC_{call} as u64 == {request});\n\
+             impl UvmParams for {call}_PARAMS {{\n\
+                 const REQUEST: u32 = NVRM_UVM_IOC_{call} as u32;\n\
+                 const NAME: &'static str = \"{call}\";\n\
+                 fn status(&self) -> u32 {{ self.rmStatus }}\n\
+                 fn set_status(&mut self, status: u32) {{ self.rmStatus = status; }}\n\
+             }}"
+        )
+        .unwrap();
+    }
     writeln!(
         abi,
-        "const _: () = assert!(NVSMI_PERFMON_UTIL_BUFFER_SIZE as u64 == {});",
+        "const _: () = assert!(NVRM_PERFMON_UTIL_BUFFER_SIZE as u64 == {});",
         values[values.len() - 1]
     )
     .unwrap();

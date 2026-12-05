@@ -22,30 +22,10 @@
 //! The individual queries.  Everything the driver returns is validated
 //! before it is used as a count or an index.
 
-use crate::cmd;
-use crate::rm::{c_text, Object, Rm, RmError};
-use crate::status::{Status, NV_ERR_NOT_SUPPORTED, NV_OK};
-use crate::sys;
-
-pub struct Probed {
-    pub ids: Vec<u32>,
-    pub excluded: Vec<u32>,
-}
-
-pub fn probed_ids(rm: &Rm) -> Result<Probed, RmError> {
-    let mut p: sys::NV0000_CTRL_GPU_GET_PROBED_IDS_PARAMS = sys::zeroed();
-    rm.control(rm.client(), cmd!(NV0000_CTRL_CMD_GPU_GET_PROBED_IDS), &mut p)?;
-    let valid = |ids: &[u32]| -> Vec<u32> {
-        ids.iter()
-            .copied()
-            .take_while(|id| *id != sys::NV0000_CTRL_GPU_INVALID_ID)
-            .collect()
-    };
-    Ok(Probed {
-        ids: valid(&p.gpuIds),
-        excluded: valid(&p.excludedGpuIds),
-    })
-}
+use nvrm::cmd;
+use nvrm::rm::{c_text, Object, Rm, RmError};
+use nvrm::status::{Status, NV_ERR_NOT_SUPPORTED, NV_OK};
+use nvrm::sys;
 
 #[derive(Clone, Copy)]
 pub struct PciAddr {
@@ -179,7 +159,7 @@ pub fn utilisation(subdev: &Object) -> Result<Option<Utilisation>, RmError> {
     let mut p: Box<sys::NV2080_CTRL_PERF_GET_GPUMON_PERFMON_UTIL_SAMPLES_V2_PARAMS> =
         Box::new(sys::zeroed());
     p.type_ = sys::NV2080_CTRL_GPUMON_SAMPLE_TYPE_PERFMON_UTIL as u8;
-    p.bufSize = sys::NVSMI_PERFMON_UTIL_BUFFER_SIZE as u32;
+    p.bufSize = sys::NVRM_PERFMON_UTIL_BUFFER_SIZE as u32;
     subdev.control(
         cmd!(NV2080_CTRL_CMD_PERF_GET_GPUMON_PERFMON_UTIL_SAMPLES_V2),
         &mut *p,

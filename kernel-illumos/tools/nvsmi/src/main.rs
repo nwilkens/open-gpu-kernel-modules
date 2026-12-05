@@ -22,15 +22,12 @@
 //! nvsmi: query NVIDIA GPUs through the RM control interface of the NVIDIA
 //! open kernel driver on illumos.
 
-mod ffi;
 mod query;
-mod rm;
-mod status;
-mod sys;
 
 use std::process::ExitCode;
 
-use rm::{Rm, RmError};
+use nvrm::rm::{self, Rm, RmError};
+use nvrm::{cmd, sys};
 
 const USAGE: &str = "usage: nvsmi [-v]\n  -v  print each driver call and its status on stderr";
 
@@ -147,7 +144,7 @@ fn run(verbose: bool) -> Result<bool, String> {
     let rm = Rm::open(verbose)?;
     println!("driver       {}", rm::BUILD_VERSION);
 
-    let probed = query::probed_ids(&rm).map_err(|e| format!("GPU_GET_PROBED_IDS: {e}"))?;
+    let probed = rm.probed_ids().map_err(|e| format!("GPU_GET_PROBED_IDS: {e}"))?;
     for id in &probed.excluded {
         println!("GPU {id:#x}  excluded");
     }

@@ -25,6 +25,7 @@
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::fd::{AsRawFd, RawFd};
 
 use crate::ffi;
 use crate::status::{Status, NV_ERR_NOT_SUPPORTED, NV_OK};
@@ -32,7 +33,7 @@ use crate::sys::{self, Pod};
 
 pub const CTL_PATH: &str = "/dev/nvidiactl";
 const GPU_PATH_PREFIX: &str = "/dev/nvidia";
-pub const BUILD_VERSION: &str = env!("NVSMI_DRIVER_VERSION");
+pub const BUILD_VERSION: &str = env!("NVRM_DRIVER_VERSION");
 
 #[derive(Clone, Copy)]
 pub enum RmError {
@@ -74,11 +75,11 @@ macro_rules! cmd {
     };
 }
 
-fn os_error(e: io::Error) -> RmError {
+pub(crate) fn os_error(e: io::Error) -> RmError {
     RmError::Os(e.raw_os_error().unwrap_or(0))
 }
 
-fn check(result: io::Result<u32>) -> Result<(), RmError> {
+pub(crate) fn check(result: io::Result<u32>) -> Result<(), RmError> {
     match result {
         Err(e) => Err(os_error(e)),
         Ok(NV_OK) => Ok(()),
@@ -86,7 +87,7 @@ fn check(result: io::Result<u32>) -> Result<(), RmError> {
     }
 }
 
-fn outcome<T>(result: &Result<T, RmError>) -> String {
+pub(crate) fn outcome<T>(result: &Result<T, RmError>) -> String {
     match result {
         Ok(_) => Status(NV_OK).to_string(),
         Err(e) => e.to_string(),
@@ -109,6 +110,14 @@ pub fn c_text(bytes: impl IntoIterator<Item = u8>) -> String {
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+/// The 16-byte GPU UUID that UVM identifies a GPU by.
+pub type Uuid = [u8; 16];
+
+pub struct Probed {
+    pub ids: Vec<u32>,
+    pub excluded: Vec<u32>,
 }
 
 pub struct Rm {
@@ -138,7 +147,7 @@ impl Rm {
                 Err(e) => e.to_string(),
             };
             eprintln!(
-                "nvsmi: NV_ESC_CHECK_VERSION_STR version={BUILD_VERSION} \
+                "nvrm: NV_ESC_CHECK_VERSION_STR version={BUILD_VERSION} \
                  reply={} driver={driver:?}: {result}",
                 reply.reply
             );
@@ -151,7 +160,7 @@ impl Rm {
         }
         if rc.is_err() {
             return Err(format!(
-                "driver is version {driver}, nvsmi was built for {BUILD_VERSION}"
+                "driver is version {driver}, this tool was built for {BUILD_VERSION}"
             ));
         }
 
@@ -169,6 +178,49 @@ impl Rm {
 
     pub fn client(&self) -> u32 {
         self.client
+    }
+
+    /// The control node descriptor, which UVM_REGISTER_GPU asks for.
+    pub fn ctl_fd(&self) -> RawFd {
+        self.ctl.as_raw_fd()
+    }
+
+    pub fn probed_ids(&self) -> Result<Probed, RmError> {
+        let mut p: sys::NV0000_CTRL_GPU_GET_PROBED_IDS_PARAMS = sys::zeroed();
+        self.control(
+            self.client,
+            cmd!(NV0000_CTRL_CMD_GPU_GET_PROBED_IDS),
+            &mut p,
+        )?;
+        let valid = |ids: &[u32]| -> Vec<u32> {
+            ids.iter()
+                .copied()
+                .take_while(|id| *id != sys::NV0000_CTRL_GPU_INVALID_ID)
+                .collect()
+        };
+        Ok(Probed {
+            ids: valid(&p.gpuIds),
+            excluded: valid(&p.excludedGpuIds),
+        })
+    }
+
+    /// The binary SHA-1 GID, which is what nvUvmInterfaceRegisterGpu() and
+    /// nvidia_dev_get_uuid() compare against.
+    pub fn gpu_uuid(&self, gpu_id: u32) -> Result<Uuid, RmError> {
+        let mut p: Box<sys::NV0000_CTRL_GPU_GET_UUID_FROM_GPU_ID_PARAMS> = Box::new(sys::zeroed());
+        p.gpuId = gpu_id;
+        p.flags = sys::NVRM_UUID_FLAGS_BINARY_SHA1 as u32;
+        self.control(
+            self.client,
+            cmd!(NV0000_CTRL_CMD_GPU_GET_UUID_FROM_GPU_ID),
+            &mut *p,
+        )?;
+        if p.uuidStrLen as usize != size_of::<Uuid>() {
+            return Err(RmError::Invalid("UUID length"));
+        }
+        let mut uuid = Uuid::default();
+        uuid.copy_from_slice(&p.gpuUuid[..size_of::<Uuid>()]);
+        Ok(uuid)
     }
 
     fn alloc_raw<P: Pod>(
@@ -191,7 +243,7 @@ impl Rm {
         };
         if self.verbose {
             eprintln!(
-                "nvsmi: NV_ESC_RM_ALLOC {}({:#x}) hRoot={root:#x} hParent={parent:#x} \
+                "nvrm: NV_ESC_RM_ALLOC {}({:#x}) hRoot={root:#x} hParent={parent:#x} \
                  hObjectNew={handle:#x}: {}",
                 class.name,
                 class.id,
@@ -219,7 +271,7 @@ impl Rm {
         let result = check(ffi::rm_free(&self.ctl, self.client, parent, handle));
         if self.verbose {
             eprintln!(
-                "nvsmi: NV_ESC_RM_FREE hRoot={:#x} hParent={parent:#x} hObjectOld={handle:#x}: {}",
+                "nvrm: NV_ESC_RM_FREE hRoot={:#x} hParent={parent:#x} hObjectOld={handle:#x}: {}",
                 self.client,
                 outcome(&result)
             );
@@ -236,7 +288,7 @@ impl Rm {
         ));
         if self.verbose {
             eprintln!(
-                "nvsmi: NV_ESC_RM_CONTROL {}({:#x}) hClient={:#x} hObject={object:#x} \
+                "nvrm: NV_ESC_RM_CONTROL {}({:#x}) hClient={:#x} hObject={object:#x} \
                  paramsSize={}: {}",
                 cmd.name,
                 cmd.id,
@@ -265,7 +317,7 @@ impl Rm {
                 Ok(minor) => format!("minor={minor}"),
                 Err(e) => e.to_string(),
             };
-            eprintln!("nvsmi: NV_ESC_IOCTL_XFER_CMD NV_ESC_CARD_INFO gpuId={gpu_id:#x}: {outcome}");
+            eprintln!("nvrm: NV_ESC_IOCTL_XFER_CMD NV_ESC_CARD_INFO gpuId={gpu_id:#x}: {outcome}");
         }
         result
     }
@@ -282,7 +334,7 @@ impl Rm {
                 Ok(_) => "ok".to_string(),
                 Err(e) => e.to_string(),
             };
-            eprintln!("nvsmi: open {path}: {outcome}");
+            eprintln!("nvrm: open {path}: {outcome}");
         }
         result.map_err(os_error)
     }
@@ -296,7 +348,7 @@ impl Rm {
                 Err(e) => e.to_string(),
             };
             eprintln!(
-                "nvsmi: NV_ESC_STATUS_CODE {domain:04x}:{bus:02x}:{slot:02x}: status={outcome}"
+                "nvrm: NV_ESC_STATUS_CODE {domain:04x}:{bus:02x}:{slot:02x}: status={outcome}"
             );
         }
         result.map(Status).map_err(os_error)
@@ -327,7 +379,7 @@ impl Drop for Object<'_> {
     }
 }
 
-fn open_rw(path: &str) -> io::Result<File> {
+pub(crate) fn open_rw(path: &str) -> io::Result<File> {
     OpenOptions::new().read(true).write(true).open(path)
 }
 

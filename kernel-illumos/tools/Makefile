@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 Edgecast Cloud LLC.
 # SPDX-License-Identifier: MIT
 #
-# Makefile for nvsmi.
+# Makefile for the tools: nvsmi and uvmtest, and the nvrm crate they share.
 #
 #   gmake            build for this machine and cross-build for aarch64
 #   gmake native     build for this machine
@@ -13,7 +13,7 @@
 # needs libclang (LLVM), and checks them against the target C compiler.
 #
 
-NV_ROOT         ?= $(abspath ../../..)
+NV_ROOT         ?= $(abspath ../..)
 CARGO           ?= cargo
 LLVM            ?= /opt/ooce/llvm-19
 OUT             ?= _out

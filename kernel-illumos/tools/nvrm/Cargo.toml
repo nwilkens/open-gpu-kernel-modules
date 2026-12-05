@@ -1,0 +1,16 @@
+[package]
+name = "nvrm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+build = "build.rs"
+
+[dependencies]
+libc = "0.2"
+
+[build-dependencies]
+bindgen = "0.73"
+
+[lints.rust]
+warnings = "deny"

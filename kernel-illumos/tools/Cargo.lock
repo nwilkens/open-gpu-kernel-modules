@@ -113,11 +113,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "nvsmi"
+name = "nvrm"
 version = "0.1.0"
 dependencies = [
  "bindgen",
  "libc",
+]
+
+[[package]]
+name = "nvsmi"
+version = "0.1.0"
+dependencies = [
+ "nvrm",
 ]
 
 [[package]]

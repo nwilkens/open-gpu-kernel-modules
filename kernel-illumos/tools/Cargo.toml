@@ -1,0 +1,11 @@
+[workspace]
+members = ["nvrm", "nvsmi"]
+resolver = "2"
+
+[profile.release]
+panic = "abort"
+strip = "debuginfo"
+# Without LTO the aarch64 link fails: illumos ld will not merge the .eh_frame
+# of rustc objects with the one in gcc's crtbegin.o.
+lto = true
+codegen-units = 1

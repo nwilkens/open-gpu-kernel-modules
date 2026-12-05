@@ -22,9 +22,9 @@
  */
 
 /*
- * A stand-in for the driver, preloaded into nvsmi by tests/fake_driver.rs.
- * It decodes ioctl commands the way nvidia_ioctl() does and answers the
- * calls nvsmi makes.  FAKERM_MODE selects what the answers look like.
+ * A stand-in for the driver, preloaded into nvsmi and uvmtest by their
+ * tests.  It decodes ioctl commands the way nvidia_ioctl() and uvm_ioctl()
+ * do and answers the calls the tools make.  FAKERM_MODE selects what the answers look like.
  */
 
 #include <sys/types.h>
@@ -39,6 +39,7 @@
 #include <unistd.h>
 
 #include "nvtypes.h"
+#include "nvmisc.h"
 #include "nvstatus.h"
 #include "nvos.h"
 #include "nv-ioctl.h"
@@ -52,9 +53,13 @@
 #include "ctrl/ctrl2080/ctrl2080gpumon.h"
 #include "ctrl/ctrl2080/ctrl2080perf.h"
 #include "ctrl/ctrl2080/ctrl2080thermal.h"
+#include "uvm_linux_ioctl.h"
+#include "uvm_ioctl.h"
+#include "uvm_test_ioctl.h"
 
 #define CTL_PATH    "/dev/nvidiactl"
 #define GPU_PATH    "/dev/nvidia0"
+#define UVM_PATH    "/dev/nvidia-uvm"
 #define GPU_ID      0x100U
 #define H_CLIENT    0xc1d00001U
 #define H_DEVICE    0xcaf00001U
@@ -64,6 +69,10 @@
 static int ctl_fds[16];
 static int client_fd = -1, hold_fd = -1;
 static int have_client, have_device, have_subdevice;
+static int uvm_fd = -1, uvm_initialized, uvm_registered;
+static const NvU8 gpu_uuid[NV_UUID_LEN] = {
+    'G', 'P', 'U', '-', 'f', 'a', 'k', 'e', '-', 'u', 'u', 'i', 'd', '-', '0', '1'
+};
 
 static int
 mode_is(const char *want)
@@ -99,6 +108,12 @@ fake_open(const char *path)
         }
         hold_fd = dup(STDERR_FILENO);
         return (hold_fd);
+    }
+
+    if (strcmp(path, UVM_PATH) == 0)
+    {
+        uvm_fd = dup(STDERR_FILENO);
+        return (uvm_fd);
     }
 
     if (strcmp(path, CTL_PATH) != 0)
@@ -256,6 +271,23 @@ control_client(NVOS54_PARAMETERS *c)
             }
             p->deviceInstance = 0;
             p->subDeviceInstance = 0;
+            break;
+        }
+        case NV0000_CTRL_CMD_GPU_GET_UUID_FROM_GPU_ID:
+        {
+            PARAMS(NV0000_CTRL_GPU_GET_UUID_FROM_GPU_ID_PARAMS, p);
+            if (p->gpuId != GPU_ID || p->flags !=
+                (DRF_DEF(0000_CTRL_CMD, _GPU_GET_UUID_FROM_GPU_ID_FLAGS,
+                _FORMAT, _BINARY) |
+                DRF_DEF(0000_CTRL_CMD, _GPU_GET_UUID_FROM_GPU_ID_FLAGS,
+                _TYPE, _SHA1)))
+            {
+                c->status = NV_ERR_INVALID_ARGUMENT;
+                return;
+            }
+            (void) memcpy(p->gpuUuid, gpu_uuid, sizeof (gpu_uuid));
+            p->uuidStrLen = mode_is("baduuid") ? 0xffffffffU :
+                sizeof (gpu_uuid);
             break;
         }
         default:
@@ -422,6 +454,120 @@ control(int fd, NVOS54_PARAMETERS *c)
         control_subdevice(c);
 }
 
+#define UVM_SIMPLE(test)                                \
+    case test:                                          \
+        ((test##_PARAMS *)arg)->rmStatus = status;      \
+        break
+
+#define UVM_WITH_UUID(test, p)                          \
+    test##_PARAMS *p = arg;                             \
+    p->rmStatus = (memcmp(p->gpu_uuid.uuid, gpu_uuid,   \
+        sizeof (gpu_uuid)) == 0) ? status : NV_ERR_INVALID_DEVICE
+
+/* UVM commands are plain numbers and carry no size. */
+static int
+uvm_ioctl(unsigned int cmd, void *arg)
+{
+    /* What __UVM_ROUTE_CMD_STACK() returns before the VA space exists. */
+    NV_STATUS status = uvm_registered ? NV_OK : NV_ERR_ILLEGAL_ACTION;
+
+    switch (cmd)
+    {
+        case UVM_INITIALIZE:
+        {
+            UVM_INITIALIZE_PARAMS *p = arg;
+
+            p->rmStatus = (p->flags == 0) ? NV_OK : NV_ERR_INVALID_ARGUMENT;
+            uvm_initialized = (p->rmStatus == NV_OK);
+            return (0);
+        }
+        case UVM_REGISTER_GPU:
+        {
+            UVM_REGISTER_GPU_PARAMS *p = arg;
+
+            if (!uvm_initialized)
+                p->rmStatus = NV_ERR_ILLEGAL_ACTION;
+            else if (memcmp(p->gpu_uuid.uuid, gpu_uuid, sizeof (gpu_uuid)) != 0)
+                p->rmStatus = NV_ERR_GPU_UUID_NOT_FOUND;
+            else if (hold_fd == -1)
+                p->rmStatus = NV_ERR_INSUFFICIENT_PERMISSIONS;
+            else if (p->rmCtrlFd != client_fd || p->hClient != H_CLIENT ||
+                p->hSmcPartRef != 0)
+                p->rmStatus = NV_ERR_INVALID_ARGUMENT;
+            else
+                p->rmStatus = NV_OK;
+            uvm_registered = (p->rmStatus == NV_OK);
+            return (0);
+        }
+        case UVM_UNREGISTER_GPU:
+        {
+            UVM_UNREGISTER_GPU_PARAMS *p = arg;
+
+            p->rmStatus = uvm_registered ? NV_OK : NV_ERR_INVALID_DEVICE;
+            uvm_registered = 0;
+            return (0);
+        }
+    }
+
+    /* uvm_test_ioctl() without uvm_enable_builtin_tests. */
+    if (mode_is("uvmdisabled"))
+    {
+        errno = ENOSYS;
+        return (-1);
+    }
+
+    switch (cmd)
+    {
+        case UVM_TEST_GET_GPU_REF_COUNT:
+        {
+            UVM_WITH_UUID(UVM_TEST_GET_GPU_REF_COUNT, p);
+            p->ref_count = 1;
+            break;
+        }
+        case UVM_TEST_PMM_QUERY:
+        {
+            UVM_WITH_UUID(UVM_TEST_PMM_QUERY, p);
+            p->value = (p->key == UVM_TEST_CHUNK_SIZE_GET_USER_SIZE) ?
+                0x211000 : 0;
+            break;
+        }
+        case UVM_TEST_PMM_QUERY_PMA_STATS:
+        {
+            UVM_WITH_UUID(UVM_TEST_PMM_QUERY_PMA_STATS, p);
+            break;
+        }
+        case UVM_TEST_GET_GPU_TIME:
+        {
+            UVM_WITH_UUID(UVM_TEST_GET_GPU_TIME, p);
+            p->timestamp_ns = 123456789;
+            break;
+        }
+        case UVM_TEST_CE_SANITY:
+            ((UVM_TEST_CE_SANITY_PARAMS *)arg)->rmStatus =
+                mode_is("uvmfail") ? NV_ERR_INVALID_STATE : status;
+            break;
+        case UVM_TEST_MEM_SANITY:
+            ((UVM_TEST_MEM_SANITY_PARAMS *)arg)->rmStatus =
+                mode_is("uvmunsupported") ? NV_ERR_NOT_SUPPORTED : status;
+            break;
+        UVM_SIMPLE(UVM_TEST_RNG_SANITY);
+        UVM_SIMPLE(UVM_TEST_RB_TREE_DIRECTED);
+        UVM_SIMPLE(UVM_TEST_RANGE_TREE_DIRECTED);
+        UVM_SIMPLE(UVM_TEST_RANGE_ALLOCATOR_SANITY);
+        UVM_SIMPLE(UVM_TEST_PERF_UTILS_SANITY);
+        UVM_SIMPLE(UVM_TEST_KVMALLOC);
+        UVM_SIMPLE(UVM_TEST_PAGE_TREE);
+        UVM_SIMPLE(UVM_TEST_RM_MEM_SANITY);
+        UVM_SIMPLE(UVM_TEST_HOST_SANITY);
+        UVM_SIMPLE(UVM_TEST_TRACKER_SANITY);
+        UVM_SIMPLE(UVM_TEST_PUSH_SANITY);
+        default:
+            errno = EINVAL;
+            return (-1);
+    }
+    return (0);
+}
+
 int
 ioctl(int fd, int request, ...)
 {
@@ -435,6 +581,13 @@ ioctl(int fd, int request, ...)
     va_start(ap, request);
     arg = va_arg(ap, void *);
     va_end(ap);
+
+    if (fd == uvm_fd)
+    {
+        if (uvm_ioctl(cmd, arg) != 0)
+            return (-1);
+        return (0);
+    }
 
     if (!is_ctl(fd) || ((cmd >> 8) & 0xffU) != NV_IOCTL_MAGIC ||
         (cmd & 0xc0000000U) != 0xc0000000U)
@@ -521,6 +674,6 @@ static void __attribute__((destructor))
 report(void)
 {
     (void) fprintf(stderr, "fakerm: %s\n",
-        (have_client || have_device || have_subdevice) ?
+        (have_client || have_device || have_subdevice || uvm_registered) ?
         "objects leaked" : "no objects left");
 }

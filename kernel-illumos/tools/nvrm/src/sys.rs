@@ -38,6 +38,15 @@ pub unsafe trait Pod: Sized {}
 unsafe impl Pod for NvU32 {}
 unsafe impl<T: Pod, const N: usize> Pod for [T; N] {}
 
+/// The argument structure of a UVM ioctl.  UVM returns its NV_STATUS in the
+/// structure, and the command number does not carry the structure's size.
+pub trait UvmParams: Pod {
+    const REQUEST: u32;
+    const NAME: &'static str;
+    fn status(&self) -> u32;
+    fn set_status(&mut self, status: u32);
+}
+
 include!(concat!(env!("OUT_DIR"), "/abi.rs"));
 
 pub fn zeroed<T: Pod>() -> T {

@@ -25,6 +25,7 @@
 #include <sys/ioccom.h>
 
 #include "nvtypes.h"
+#include "nvmisc.h"
 #include "nvos.h"
 #include "nv-ioctl.h"
 #include "nv_escape.h"
@@ -37,27 +38,35 @@
 #include "ctrl/ctrl2080/ctrl2080gpumon.h"
 #include "ctrl/ctrl2080/ctrl2080perf.h"
 #include "ctrl/ctrl2080/ctrl2080thermal.h"
+#include "uvm_linux_ioctl.h"
+#include "uvm_ioctl.h"
+#include "uvm_test_ioctl.h"
 
 /*
  * _IOWR() and the buffer size use sizeof, which bindgen cannot evaluate in a
  * macro, so the compiler evaluates them here.
  */
-enum nvsmi_ioc {
-    NVSMI_IOC_CHECK_VERSION_STR = _IOWR(NV_IOCTL_MAGIC,
+enum nvrm_ioc {
+    NVRM_IOC_CHECK_VERSION_STR = _IOWR(NV_IOCTL_MAGIC,
         NV_ESC_CHECK_VERSION_STR, nv_ioctl_rm_api_version_t),
-    NVSMI_IOC_XFER = _IOWR(NV_IOCTL_MAGIC,
+    NVRM_IOC_XFER = _IOWR(NV_IOCTL_MAGIC,
         NV_ESC_IOCTL_XFER_CMD, nv_ioctl_xfer_t),
-    NVSMI_IOC_STATUS_CODE = _IOWR(NV_IOCTL_MAGIC,
+    NVRM_IOC_STATUS_CODE = _IOWR(NV_IOCTL_MAGIC,
         NV_ESC_STATUS_CODE, nv_ioctl_status_code_t),
-    NVSMI_IOC_RM_ALLOC = _IOWR(NV_IOCTL_MAGIC,
+    NVRM_IOC_RM_ALLOC = _IOWR(NV_IOCTL_MAGIC,
         NV_ESC_RM_ALLOC, NVOS21_PARAMETERS),
-    NVSMI_IOC_RM_FREE = _IOWR(NV_IOCTL_MAGIC,
+    NVRM_IOC_RM_FREE = _IOWR(NV_IOCTL_MAGIC,
         NV_ESC_RM_FREE, NVOS00_PARAMETERS),
-    NVSMI_IOC_RM_CONTROL = _IOWR(NV_IOCTL_MAGIC,
+    NVRM_IOC_RM_CONTROL = _IOWR(NV_IOCTL_MAGIC,
         NV_ESC_RM_CONTROL, NVOS54_PARAMETERS)
 };
 
-enum nvsmi_size {
-    NVSMI_PERFMON_UTIL_BUFFER_SIZE =
-        NV2080_CTRL_PERF_GPUMON_PERFMON_UTIL_BUFFER_SIZE
+enum nvrm_const {
+    NVRM_PERFMON_UTIL_BUFFER_SIZE =
+        NV2080_CTRL_PERF_GPUMON_PERFMON_UTIL_BUFFER_SIZE,
+    NVRM_UUID_FLAGS_BINARY_SHA1 =
+        DRF_DEF(0000_CTRL_CMD, _GPU_GET_UUID_FROM_GPU_ID_FLAGS, _FORMAT,
+        _BINARY) |
+        DRF_DEF(0000_CTRL_CMD, _GPU_GET_UUID_FROM_GPU_ID_FLAGS, _TYPE, _SHA1),
+    NVRM_PMM_QUERY_USER_SIZE = UVM_TEST_CHUNK_SIZE_GET_USER_SIZE
 };

@@ -24,91 +24,20 @@
 
 #![cfg(target_os = "illumos")]
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::OnceLock;
+#[path = "../../fakerm/harness.rs"]
+mod harness;
 
-fn shim() -> &'static Path {
-    static SHIM: OnceLock<PathBuf> = OnceLock::new();
-    SHIM.get_or_init(|| {
-        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let nv_root = std::env::var("NV_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| manifest.join("../../.."));
-        let lib = Path::new(env!("CARGO_TARGET_TMPDIR")).join("libfakerm.so");
-        let status = Command::new("gcc")
-            .args(["-m64", "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"])
-            .args(["-fPIC", "-shared", "-o"])
-            .arg(&lib)
-            .arg(manifest.join("tests/fakerm.c"))
-            .arg(format!(
-                "-DFAKERM_VERSION=\"{}\"",
-                env!("NVSMI_DRIVER_VERSION")
-            ))
-            .arg(format!(
-                "-I{}",
-                nv_root.join("src/common/sdk/nvidia/inc").display()
-            ))
-            .arg(format!(
-                "-I{}",
-                nv_root.join("kernel-open/common/inc").display()
-            ))
-            .arg(format!(
-                "-I{}",
-                nv_root
-                    .join("src/nvidia/arch/nvalloc/unix/include")
-                    .display()
-            ))
-            .status()
-            .expect("cannot run gcc");
-        assert!(status.success(), "building fakerm.c failed");
-        lib
-    })
-}
-
-struct Run {
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
-}
+use harness::{line, Run};
 
 fn nvsmi(mode: &str, args: &[&str]) -> Run {
-    let Output {
-        status,
-        stdout,
-        stderr,
-    } = Command::new(env!("CARGO_BIN_EXE_nvsmi"))
-        .args(args)
-        .env("LD_PRELOAD_64", shim())
-        .env("FAKERM_MODE", mode)
-        .output()
-        .expect("cannot run nvsmi");
-    let run = Run {
-        code: status.code(),
-        stdout: String::from_utf8(stdout).unwrap(),
-        stderr: String::from_utf8(stderr).unwrap(),
-    };
-    assert!(
-        run.stderr.contains("fakerm: no objects left"),
-        "objects leaked or nvsmi died:\n{}",
-        run.stderr
-    );
-    run
-}
-
-fn line<'a>(run: &'a Run, label: &str) -> &'a str {
-    run.stdout
-        .lines()
-        .find_map(|l| l.trim_start().strip_prefix(label))
-        .unwrap_or_else(|| panic!("no {label:?} line in:\n{}", run.stdout))
-        .trim()
+    harness::run(env!("CARGO_BIN_EXE_nvsmi"), mode, args)
 }
 
 #[test]
 fn discrete_gpu() {
     let run = nvsmi("dgpu", &[]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(line(&run, "driver"), env!("NVSMI_DRIVER_VERSION"));
+    assert_eq!(line(&run, "driver"), nvrm::rm::BUILD_VERSION);
     assert_eq!(line(&run, "GPU 0x100"), "PCI 0000:01:00");
     assert_eq!(line(&run, "product"), "NVIDIA Fake");
     assert_eq!(line(&run, "memory"), "1192 MiB used / 8192 MiB total");

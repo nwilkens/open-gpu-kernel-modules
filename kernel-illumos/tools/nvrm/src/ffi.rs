@@ -30,16 +30,15 @@ use std::mem::size_of;
 use std::os::fd::AsRawFd;
 
 use crate::status::NV_ERR_GENERIC;
-use crate::sys::{self, Pod};
+use crate::sys::{self, Pod, UvmParams};
 
 /// # Safety
 ///
 /// `request` must be the ioctl defined for `T`, and any user pointer stored
 /// in `arg` must be valid for the length stored beside it.
-unsafe fn ioctl<T: Pod>(dev: &File, request: sys::nvsmi_ioc, arg: &mut T) -> io::Result<()> {
-    // SAFETY: the driver copies sizeof (T) bytes in and out of `arg`; abi.rs
-    // asserts that `request` carries that size.
-    let rc = unsafe { libc::ioctl(dev.as_raw_fd(), request as _, std::ptr::from_mut(arg)) };
+unsafe fn ioctl<T: Pod>(dev: &File, request: libc::c_int, arg: &mut T) -> io::Result<()> {
+    // SAFETY: the driver copies sizeof (T) bytes in and out of `arg`.
+    let rc = unsafe { libc::ioctl(dev.as_raw_fd(), request, std::ptr::from_mut(arg)) };
     if rc == -1 {
         Err(io::Error::last_os_error())
     } else {
@@ -65,7 +64,7 @@ pub fn check_version(
         *dst = *src as _;
     }
     // SAFETY: the request is the one defined for this type.
-    let rc = unsafe { ioctl(dev, sys::NVSMI_IOC_CHECK_VERSION_STR, &mut api) };
+    let rc = unsafe { ioctl(dev, sys::NVRM_IOC_CHECK_VERSION_STR, &mut api) };
     (rc, api)
 }
 
@@ -82,7 +81,7 @@ pub fn card_info(dev: &File) -> io::Result<Box<CardInfo>> {
     xfer.ptr = std::ptr::from_mut(&mut *cards).cast();
     // SAFETY: the request is the one defined for this type, and ptr points
     // to size bytes that stay borrowed for the call.
-    unsafe { ioctl(dev, sys::NVSMI_IOC_XFER, &mut xfer) }?;
+    unsafe { ioctl(dev, sys::NVRM_IOC_XFER, &mut xfer) }?;
     Ok(cards)
 }
 
@@ -93,7 +92,7 @@ pub fn status_code(dev: &File, domain: u32, bus: u8, slot: u8) -> io::Result<u32
     api.slot = slot;
     api.status = NV_ERR_GENERIC;
     // SAFETY: the request is the one defined for this type.
-    unsafe { ioctl(dev, sys::NVSMI_IOC_STATUS_CODE, &mut api) }?;
+    unsafe { ioctl(dev, sys::NVRM_IOC_STATUS_CODE, &mut api) }?;
     Ok(api.status)
 }
 
@@ -114,7 +113,7 @@ pub fn rm_alloc<P: Pod>(
     api.status = NV_ERR_GENERIC;
     // SAFETY: the request is the one defined for this type, and pAllocParms
     // points to paramsSize bytes that stay borrowed for the call.
-    unsafe { ioctl(dev, sys::NVSMI_IOC_RM_ALLOC, &mut api) }?;
+    unsafe { ioctl(dev, sys::NVRM_IOC_RM_ALLOC, &mut api) }?;
     Ok((api.status, api.hObjectNew))
 }
 
@@ -125,7 +124,7 @@ pub fn rm_free(dev: &File, root: u32, parent: u32, object: u32) -> io::Result<u3
     api.hObjectOld = object;
     api.status = NV_ERR_GENERIC;
     // SAFETY: the request is the one defined for this type.
-    unsafe { ioctl(dev, sys::NVSMI_IOC_RM_FREE, &mut api) }?;
+    unsafe { ioctl(dev, sys::NVRM_IOC_RM_FREE, &mut api) }?;
     Ok(api.status)
 }
 
@@ -145,6 +144,15 @@ pub fn rm_control<P: Pod>(
     api.status = NV_ERR_GENERIC;
     // SAFETY: the request is the one defined for this type, and params
     // points to paramsSize bytes that stay borrowed for the call.
-    unsafe { ioctl(dev, sys::NVSMI_IOC_RM_CONTROL, &mut api) }?;
+    unsafe { ioctl(dev, sys::NVRM_IOC_RM_CONTROL, &mut api) }?;
     Ok(api.status)
+}
+
+/// Returns the NV_STATUS that UVM stored in the structure.
+pub fn uvm_call<P: UvmParams>(dev: &File, params: &mut P) -> io::Result<u32> {
+    params.set_status(NV_ERR_GENERIC);
+    // SAFETY: P::REQUEST is the command UVM defines for P, and UVM copies
+    // sizeof (P) bytes; build.rs generates both from the UVM headers.
+    unsafe { ioctl(dev, P::REQUEST as libc::c_int, params) }?;
+    Ok(params.status())
 }
