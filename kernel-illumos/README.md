@@ -164,3 +164,6 @@ every ioctl on `/dev/nvidia-uvm` and `/dev/nvidia-uvm-tools`, and every mmap
 of `/dev/nvidia-uvm`, also requires the `sys_config` privilege, which only the global zone has, because the test
 ioctls and the test flags of regular ioctls can expose kernel addresses and
 change driver state. Do not enable the tests on production systems.
+
+`tools/uvmtest` runs a subset of the tests that inject no errors; see
+`uvmtest --list`.

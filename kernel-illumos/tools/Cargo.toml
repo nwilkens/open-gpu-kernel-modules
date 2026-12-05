@@ -1,5 +1,5 @@
 [workspace]
-members = ["nvrm", "nvsmi"]
+members = ["nvrm", "nvsmi", "uvmtest"]
 resolver = "2"
 
 [profile.release]
