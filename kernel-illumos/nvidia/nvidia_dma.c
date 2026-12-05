@@ -28,7 +28,9 @@
 
 #include "nv-illumos.h"
 
-#include <sys/modctl.h>
+#if defined(__aarch64__)
+#include <sys/smmu.h>
+#endif
 #include "nv-reg.h"
 #include "nvidia_mem.h"
 
@@ -60,22 +62,6 @@ typedef struct nv_dma_map_s {
  * Detect DMA remapping by binding a page and comparing the cookie with the
  * page's physical address.
  */
-/*
- * The arm64 SMMU driver can say whether it translates a device's DMA.  An
- * unlucky probe below could see a cookie equal to its physical address.
- */
-static int
-nv_dma_iommu_translates(dev_info_t *dip)
-{
-    boolean_t (*f)(dev_info_t *);
-
-    f = (boolean_t (*)(dev_info_t *))modlookup("smmu",
-        "smmu_dip_translated");
-    if (f == NULL)
-        return (-1);
-    return (f(dip) ? 1 : 0);
-}
-
 NvBool
 nv_dma_detect_remap(dev_info_t *dip)
 {
@@ -87,10 +73,12 @@ nv_dma_detect_remap(dev_info_t *dip)
     size_t len;
     uint_t ccount;
     NvBool remap = NV_TRUE;
-    int known;
 
-    if ((known = nv_dma_iommu_translates(dip)) >= 0)
-        return (known == 1 ? NV_TRUE : NV_FALSE);
+#if defined(__aarch64__)
+    /* An unlucky probe below could see a cookie equal to its address. */
+    if (smmu_dip_translated(dip))
+        return (NV_TRUE);
+#endif
 
     nv_dma_attr_init(&attr, UINT64_MAX, MMU_PAGESIZE, 1);
 

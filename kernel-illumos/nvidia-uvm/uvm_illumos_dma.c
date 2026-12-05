@@ -40,7 +40,9 @@
 
 #include <sys/avl.h>
 #include <sys/buf.h>
-#include <sys/modctl.h>
+#if defined(__aarch64__)
+#include <sys/smmu.h>
+#endif
 #include <sys/ddi_impldefs.h>
 #include <vm/hat.h>
 #include <vm/seg_kpm.h>
@@ -78,6 +80,7 @@ typedef struct uvm_dma_coherent {
     void               *udc_va;
     dev_info_t         *udc_dip;
     struct page        *udc_pages;
+    size_t              udc_size;
     unsigned int        udc_order;
     dma_addr_t          udc_addr;
 } uvm_dma_coherent_t;
@@ -286,9 +289,10 @@ uvm_dma_bind(dev_info_t *dip, const ddi_dma_attr_t *attr, page_t **shadow,
 
 /*
  * Does the GPU see system memory through a remapping IOMMU?  The arm64 SMMU
- * driver can say.  Otherwise bind two pages and compare bus with physical
- * addresses; one equal pair could be chance.  A probe that cannot finish
- * counts as remapped, without being cached.
+ * driver can say that it does; a device it denies is left to the probe,
+ * whose binds then fail.  Otherwise bind two pages and compare bus with
+ * physical addresses; one equal pair could be chance.  A probe that cannot
+ * finish counts as remapped, without being cached.
  */
 static boolean_t
 uvm_dma_remapped(dev_info_t *dip)
@@ -297,7 +301,6 @@ uvm_dma_remapped(dev_info_t *dip)
     ddi_dma_handle_t h;
     page_t *pp[2] = { NULL, NULL };
     boolean_t remap = B_FALSE, known = B_TRUE, stuck;
-    boolean_t (*says)(dev_info_t *);
     uint_t i;
 
     mutex_enter(&uvm_dma_lock);
@@ -309,12 +312,12 @@ uvm_dma_remapped(dev_info_t *dip)
         }
     }
 
-    says = (boolean_t (*)(dev_info_t *))modlookup("smmu",
-        "smmu_dip_translated");
-    if (says != NULL) {
-        remap = says(dip);
+#if defined(__aarch64__)
+    if (smmu_dip_translated(dip)) {
+        remap = B_TRUE;
         goto record;
     }
+#endif
 
     uvm_dma_attr(&attr, 0, UINT64_MAX, PAGESIZE);
     for (i = 0; i < 2 && known; i++) {
@@ -353,7 +356,9 @@ uvm_dma_remapped(dev_info_t *dip)
         return (B_TRUE);
     }
 
+#if defined(__aarch64__)
 record:
+#endif
     for (i = 0; i < UVM_DMA_DEVS; i++) {
         if (uvm_dma_devs[i].dip == NULL) {
             uvm_dma_devs[i].dip = dip;
@@ -529,7 +534,7 @@ linux_dma_alloc_coherent(struct device *dev, size_t size, dma_addr_t *handle,
         kmem_free(c, sizeof (*c));
         return (NULL);
     }
-    c->udc_va = linux_page_address(pp);
+    c->udc_va = hat_kpm_pfn2va(pp->p_pagenum);
     bzero(c->udc_va, len);
 
     c->udc_addr = linux_dma_map_page(dev, pp, 0, len);
@@ -540,6 +545,7 @@ linux_dma_alloc_coherent(struct device *dev, size_t size, dma_addr_t *handle,
     }
     c->udc_dip = dev->dip;
     c->udc_pages = pp;
+    c->udc_size = size;
     c->udc_order = order;
 
     mutex_enter(&uvm_dma_map_lock);
@@ -563,7 +569,7 @@ linux_dma_free_coherent(struct device *dev, size_t size, void *va,
     mutex_enter(&uvm_dma_map_lock);
     c = avl_find(&uvm_dma_coherents, &key, NULL);
     if (c == NULL || c->udc_dip != dev->dip || c->udc_addr != handle ||
-        size == 0 || c->udc_order != uvm_dma_order(size)) {
+        c->udc_size != size) {
         mutex_exit(&uvm_dma_map_lock);
         dev_err(dev->dip, CE_WARN, "nvidia_uvm: free of an unknown "
             "coherent DMA allocation of 0x%lx bytes", size);

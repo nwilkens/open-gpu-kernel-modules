@@ -146,8 +146,11 @@ NVIDIA_OBJS     := $(patsubst %.c,$(OUTPUTDIR)/%.o,$(NVIDIA_SRCS)) \
                    $(patsubst %.c,$(OUTPUTDIR)/nvidia/kopen/%.o,$(NVIDIA_KOPEN_SRCS))
 NVIDIA_CFLAGS   := $(CFLAGS_BASE) -Invidia -Icommon/inc -I$(KOPEN_NVIDIA) \
                    -DNV_UVM_ENABLE -DLIBSPDM_CONFIG=\"nvspdm_rmconfig.h\"
+# The arm64 SMMU driver says which devices it translates.
+SMMU_DEP_aarch64 := -Ndrv/smmu
+
 NVIDIA_DEPS     := -Nmisc/gfx_private -Nmisc/acpica -Nmisc/pcie \
-                   -Nmisc/sha2 -Nmisc/kcf
+                   -Nmisc/sha2 -Nmisc/kcf $(SMMU_DEP_$(TARGET_ARCH))
 
 NVIDIA_HDRS     := $(wildcard nvidia/*.h common/inc/*.h)
 
@@ -253,7 +256,7 @@ NVIDIA_UVM_CFLAGS := $(KERNEL_CFLAGS) $(WARN_CFLAGS) \
                      -DNV_BUILD_MODULE_INSTANCES=0 \
                      -Invidia-uvm/lkpi -I$(COMMON_INC) -I$(KOPEN_UVM) \
                      -Icommon/inc $(KERNEL_INC) $(EXTRA_CFLAGS)
-NVIDIA_UVM_DEPS := -Ndrv/nvidia
+NVIDIA_UVM_DEPS := -Ndrv/nvidia $(SMMU_DEP_$(TARGET_ARCH))
 
 # The compatibility header goes first, so that every UVM header sees the
 # renamed identifiers (file in particular) whatever it includes itself.
