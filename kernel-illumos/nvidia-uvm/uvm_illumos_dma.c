@@ -166,6 +166,36 @@ uvm_dma_attr(ddi_dma_attr_t *attr, uint64_t lo, uint64_t hi, size_t align)
     attr->dma_attr_granular = 1;
 }
 
+static void
+uvm_dma_bind_failed(dev_info_t *dip, size_t size, int rc)
+{
+    static struct ratelimit_state rs;
+
+    if (linux_ratelimit(&rs)) {
+        dev_err(dip, CE_WARN, "nvidia_uvm: DMA bind of 0x%lx bytes failed "
+            "with %d", size, rc);
+    }
+}
+
+static void
+uvm_dma_bind_rejected(dev_info_t *dip, const ddi_dma_attr_t *attr,
+    size_t size, const ddi_dma_cookie_t *cookie, uint_t ccount, uint_t rflags)
+{
+    static struct ratelimit_state rs;
+
+    if (linux_ratelimit(&rs)) {
+        dev_err(dip, CE_WARN, "nvidia_uvm: rejected a DMA bind of 0x%lx "
+            "bytes: %u cookies, the first 0x%lx bytes at 0x%llx, "
+            "dmai_rflags 0x%x (DMP_NOSYNC is 0x%x); wanted one cookie "
+            "aligned to 0x%llx in 0x%llx-0x%llx and no copy buffer",
+            size, ccount, cookie->dmac_size,
+            (u_longlong_t)cookie->dmac_laddress, rflags, DMP_NOSYNC,
+            (u_longlong_t)attr->dma_attr_align,
+            (u_longlong_t)attr->dma_attr_addr_lo,
+            (u_longlong_t)attr->dma_attr_addr_hi);
+    }
+}
+
 /*
  * Bind npages of physically contiguous pages, listed in shadow, as one bus
  * range.  Returns the cookie address or DMA_MAPPING_ERROR; on failure
@@ -180,6 +210,7 @@ uvm_dma_bind(dev_info_t *dip, const ddi_dma_attr_t *attr, page_t **shadow,
     ddi_dma_impl_t *impl;
     struct buf bp;
     uint_t ccount;
+    int rc;
 
     *stuck = B_FALSE;
 
@@ -193,8 +224,10 @@ uvm_dma_bind(dev_info_t *dip, const ddi_dma_attr_t *attr, page_t **shadow,
     bp.b_un.b_addr = hat_kpm_pfn2va(shadow[0]->p_pagenum);
     bp.b_bcount = size;
 
-    if (ddi_dma_buf_bind_handle(*hp, &bp, DDI_DMA_RDWR | DDI_DMA_CONSISTENT,
-        DDI_DMA_DONTWAIT, NULL, &cookie, &ccount) != DDI_DMA_MAPPED) {
+    rc = ddi_dma_buf_bind_handle(*hp, &bp, DDI_DMA_RDWR | DDI_DMA_CONSISTENT,
+        DDI_DMA_DONTWAIT, NULL, &cookie, &ccount);
+    if (rc != DDI_DMA_MAPPED) {
+        uvm_dma_bind_failed(dip, size, rc);
         ddi_dma_free_handle(hp);
         return (DMA_MAPPING_ERROR);
     }
@@ -208,6 +241,8 @@ uvm_dma_bind(dev_info_t *dip, const ddi_dma_attr_t *attr, page_t **shadow,
         cookie.dmac_laddress + size - 1 >= cookie.dmac_laddress &&
         cookie.dmac_laddress + size - 1 <= attr->dma_attr_addr_hi)
         return (cookie.dmac_laddress);
+
+    uvm_dma_bind_rejected(dip, attr, size, &cookie, ccount, impl->dmai_rflags);
 
     if (ddi_dma_unbind_handle(*hp) != DDI_SUCCESS) {
         *stuck = B_TRUE;
