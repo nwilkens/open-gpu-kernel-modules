@@ -97,7 +97,8 @@ nv_dma_detect_remap(dev_info_t *dip)
 
 static NV_STATUS
 nv_dma_bind(nv_dma_device_t *dma_dev, caddr_t kva, NvU64 page_count,
-    NvBool contig, NvBool read_only, NvU64 *va_array, ddi_dma_handle_t *hp)
+    NvU64 align, NvBool contig, NvBool read_only, NvU64 *va_array,
+    ddi_dma_handle_t *hp)
 {
     ddi_dma_attr_t attr;
     ddi_dma_cookie_t cookie;
@@ -105,7 +106,7 @@ nv_dma_bind(nv_dma_device_t *dma_dev, caddr_t kva, NvU64 page_count,
     NvU64 page = 0;
     uint_t dir = read_only ? DDI_DMA_WRITE : DDI_DMA_RDWR;
 
-    nv_dma_attr_init(&attr, dma_dev->addressable_range.limit, MMU_PAGESIZE,
+    nv_dma_attr_init(&attr, dma_dev->addressable_range.limit, align,
         contig ? 1 : (int)MIN(page_count, (NvU64)INT32_MAX));
 
     if (ddi_dma_alloc_handle(dma_dev->dip, &attr, DDI_DMA_SLEEP, NULL, hp) !=
@@ -159,9 +160,18 @@ NV_STATUS NV_API_CALL nv_dma_map_alloc(
     nv_illumos_alloc_t *at = *priv;
     nv_dma_map_t *map;
     NV_STATUS status;
+    NvU64 align;
 
     if (dma_dev == NULL || dma_dev->nvis == NULL || page_count == 0)
         return NV_ERR_INVALID_ARGUMENT;
+
+    /*
+     * RM maps memory it allocated huge-page aligned with huge GPU pages and
+     * checks the device address for that alignment, so the device address
+     * keeps the alignment of the physical one.
+     */
+    align = va_array[0] & -va_array[0];
+    align = MAX(MIN(align, (NvU64)MMU_PAGESIZE << 9), (NvU64)MMU_PAGESIZE);
 
     map = kmem_zalloc(sizeof (*map), KM_SLEEP);
     map->page_count = page_count;
@@ -190,7 +200,7 @@ NV_STATUS NV_API_CALL nv_dma_map_alloc(
         map->own_kva = NV_TRUE;
     }
 
-    status = nv_dma_bind(dma_dev, map->kva, page_count, contig,
+    status = nv_dma_bind(dma_dev, map->kva, page_count, align, contig,
         bReadOnlyDeviceMap, va_array, &map->handle);
     if (status != NV_OK)
     {
@@ -292,7 +302,8 @@ NV_STATUS NV_API_CALL nv_dma_map_mmio(
         return NV_ERR_NO_MEMORY;
     }
 
-    status = nv_dma_bind(dma_dev, m->kva, page_count, NV_TRUE, NV_FALSE, va,
+    status = nv_dma_bind(dma_dev, m->kva, page_count, MMU_PAGESIZE, NV_TRUE, NV_FALSE,
+        va,
         &m->handle);
     if (status != NV_OK)
     {
