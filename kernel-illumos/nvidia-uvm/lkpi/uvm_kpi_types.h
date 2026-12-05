@@ -465,6 +465,7 @@ struct page *uvm_illumos_alloc_pages_owned(struct address_space *, gfp_t,
 void    linux_free_pages(struct page *, unsigned int);
 void    linux_put_page(struct page *);
 void   *linux_page_address(struct page *);
+struct page *linux_virt_to_page(const void *);
 unsigned long linux_page_to_pfn(struct page *);
 struct page *linux_pfn_to_page(unsigned long);
 void    linux_set_page_dirty(struct page *);

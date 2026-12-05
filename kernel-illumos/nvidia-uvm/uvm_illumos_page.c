@@ -44,6 +44,7 @@
 
 /* i86pc VM routines without a header that a driver can include. */
 extern caddr_t hat_kpm_pfn2va(pfn_t);
+extern pfn_t hat_kpm_va2pfn(caddr_t);
 extern page_t *page_create_io(vnode_t *, u_offset_t, uint_t, uint_t,
     struct as *, caddr_t, ddi_dma_attr_t *);
 
@@ -386,6 +387,23 @@ linux_page_address(struct page *pp)
     if (va != NULL || !uvm_page_owned(pp))
         return (va);
     return (hat_kpm_pfn2va(pp->p_pagenum));
+}
+
+/* Only the kernel address of one of our pages names a page. */
+struct page *
+linux_virt_to_page(const void *va)
+{
+    caddr_t a = (caddr_t)va;
+    page_t *pp;
+
+    if (segkpm == NULL || a < segkpm->s_base ||
+        a >= segkpm->s_base + segkpm->s_size)
+        return (NULL);
+
+    pp = page_numtopp_nolock(hat_kpm_va2pfn(a));
+    if (pp == NULL || !uvm_page_owned(pp))
+        return (NULL);
+    return (pp);
 }
 
 unsigned long

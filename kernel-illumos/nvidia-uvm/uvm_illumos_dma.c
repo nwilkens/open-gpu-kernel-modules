@@ -71,6 +71,18 @@ static kmutex_t     uvm_dma_map_lock;
 static avl_tree_t   uvm_dma_maps;
 static uint64_t     uvm_dma_seq;
 
+/* dma_alloc_coherent() allocations, found by their kernel address. */
+typedef struct uvm_dma_coherent {
+    avl_node_t          udc_link;
+    void               *udc_va;
+    dev_info_t         *udc_dip;
+    struct page        *udc_pages;
+    unsigned int        udc_order;
+    dma_addr_t          udc_addr;
+} uvm_dma_coherent_t;
+
+static avl_tree_t   uvm_dma_coherents;
+
 /*
  * Pages of mappings that could not be unbound.  The device may still reach
  * them, so their allocation is never freed.
@@ -95,6 +107,23 @@ uvm_dma_map_compare(const void *a, const void *b)
     if (x->udm_seq != y->udm_seq)
         return (x->udm_seq < y->udm_seq ? -1 : 1);
     return (0);
+}
+
+/* The allocation order of size bytes, as get_order(). */
+static unsigned int
+uvm_dma_order(size_t size)
+{
+    return ((unsigned int)highbit(btopr(size) - 1));
+}
+
+static int
+uvm_dma_coherent_compare(const void *a, const void *b)
+{
+    const uvm_dma_coherent_t *x = a, *y = b;
+
+    if (x->udc_va == y->udc_va)
+        return (0);
+    return ((uintptr_t)x->udc_va < (uintptr_t)y->udc_va ? -1 : 1);
 }
 
 static int
@@ -456,18 +485,84 @@ linux_dma_unmap_page(struct device *dev, dma_addr_t addr, size_t size)
     kmem_free(m, sizeof (*m));
 }
 
-/* Coherent DMA memory is used only with Confidential Computing. */
+/*
+ * Zeroed pages of ours mapped for the GPU like any other.  A mapping is
+ * refused unless it needs no syncs, so the CPU and the GPU see the same
+ * memory.  Outside the built-in tests UVM uses this only with Confidential
+ * Computing.
+ */
 void *
 linux_dma_alloc_coherent(struct device *dev, size_t size, dma_addr_t *handle,
     gfp_t gfp)
 {
-    return (NULL);
+    uvm_dma_coherent_t *c;
+    unsigned int order;
+    struct page *pp;
+    size_t len;
+
+    if (dev == NULL || dev->dip == NULL || handle == NULL || size == 0 ||
+        size > UVM_DMA_MAX_SIZE)
+        return (NULL);
+    order = uvm_dma_order(size);
+    len = ptob(1UL << order);
+
+    c = kmem_zalloc(sizeof (*c),
+        (gfp & __GFP_NOSLEEP) != 0 ? KM_NOSLEEP : KM_SLEEP);
+    if (c == NULL)
+        return (NULL);
+
+    pp = linux_alloc_pages(gfp, order);
+    if (pp == NULL) {
+        kmem_free(c, sizeof (*c));
+        return (NULL);
+    }
+    c->udc_va = linux_page_address(pp);
+    bzero(c->udc_va, len);
+
+    c->udc_addr = linux_dma_map_page(dev, pp, 0, len);
+    if (c->udc_addr == DMA_MAPPING_ERROR) {
+        linux_free_pages(pp, order);
+        kmem_free(c, sizeof (*c));
+        return (NULL);
+    }
+    c->udc_dip = dev->dip;
+    c->udc_pages = pp;
+    c->udc_order = order;
+
+    mutex_enter(&uvm_dma_map_lock);
+    avl_add(&uvm_dma_coherents, c);
+    mutex_exit(&uvm_dma_map_lock);
+
+    *handle = c->udc_addr;
+    return (c->udc_va);
 }
 
 void
 linux_dma_free_coherent(struct device *dev, size_t size, void *va,
     dma_addr_t handle)
 {
+    uvm_dma_coherent_t key, *c;
+
+    if (dev == NULL || dev->dip == NULL || va == NULL)
+        return;
+
+    key.udc_va = va;
+    mutex_enter(&uvm_dma_map_lock);
+    c = avl_find(&uvm_dma_coherents, &key, NULL);
+    if (c == NULL || c->udc_dip != dev->dip || c->udc_addr != handle ||
+        size == 0 || c->udc_order != uvm_dma_order(size)) {
+        mutex_exit(&uvm_dma_map_lock);
+        dev_err(dev->dip, CE_WARN, "nvidia_uvm: free of an unknown "
+            "coherent DMA allocation of 0x%lx bytes", size);
+        return;
+    }
+    avl_remove(&uvm_dma_coherents, c);
+    mutex_exit(&uvm_dma_map_lock);
+
+    /* Pages that fail to unmap are quarantined and kept by the free. */
+    linux_dma_unmap_page(dev, c->udc_addr, ptob(1UL << c->udc_order));
+    linux_free_pages(c->udc_pages, c->udc_order);
+    kmem_free(c, sizeof (*c));
 }
 
 void
@@ -480,6 +575,8 @@ uvm_dma_init(void)
         offsetof(uvm_dma_map_t, udm_link));
     avl_create(&uvm_dma_bad_pages, uvm_dma_bad_compare,
         sizeof (uvm_dma_bad_t), offsetof(uvm_dma_bad_t, udb_link));
+    avl_create(&uvm_dma_coherents, uvm_dma_coherent_compare,
+        sizeof (uvm_dma_coherent_t), offsetof(uvm_dma_coherent_t, udc_link));
     uvm_dma_bad_count = 0;
 }
 
@@ -487,12 +584,15 @@ uvm_dma_init(void)
 void
 uvm_dma_fini(void)
 {
-    if (avl_numnodes(&uvm_dma_maps) != 0 || uvm_dma_bad_count != 0) {
-        cmn_err(CE_WARN, "nvidia_uvm: %lu DMA mappings and %lu pages leaked",
-            avl_numnodes(&uvm_dma_maps), uvm_dma_bad_count);
+    if (avl_numnodes(&uvm_dma_maps) != 0 || uvm_dma_bad_count != 0 ||
+        avl_numnodes(&uvm_dma_coherents) != 0) {
+        cmn_err(CE_WARN, "nvidia_uvm: %lu DMA mappings, %lu coherent "
+            "allocations and %lu pages leaked", avl_numnodes(&uvm_dma_maps),
+            avl_numnodes(&uvm_dma_coherents), uvm_dma_bad_count);
         return;
     }
 
+    avl_destroy(&uvm_dma_coherents);
     avl_destroy(&uvm_dma_bad_pages);
     avl_destroy(&uvm_dma_maps);
     mutex_destroy(&uvm_dma_map_lock);
