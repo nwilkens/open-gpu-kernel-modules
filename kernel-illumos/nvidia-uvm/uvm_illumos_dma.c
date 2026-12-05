@@ -40,6 +40,7 @@
 
 #include <sys/avl.h>
 #include <sys/buf.h>
+#include <sys/modctl.h>
 #include <sys/ddi_impldefs.h>
 #include <vm/hat.h>
 #include <vm/seg_kpm.h>
@@ -206,22 +207,24 @@ uvm_dma_bind_failed(dev_info_t *dip, size_t size, int rc)
     }
 }
 
+/* Bus addresses stay out of the log, which unprivileged users can read. */
 static void
 uvm_dma_bind_rejected(dev_info_t *dip, const ddi_dma_attr_t *attr,
     size_t size, const ddi_dma_cookie_t *cookie, uint_t ccount, uint_t rflags)
 {
     static struct ratelimit_state rs;
+    uint64_t a = cookie->dmac_laddress;
 
     if (linux_ratelimit(&rs)) {
         dev_err(dip, CE_WARN, "nvidia_uvm: rejected a DMA bind of 0x%lx "
-            "bytes: %u cookies, the first 0x%lx bytes at 0x%llx, "
-            "dmai_rflags 0x%x (DMP_NOSYNC is 0x%x); wanted one cookie "
-            "aligned to 0x%llx in 0x%llx-0x%llx and no copy buffer",
+            "bytes: %u cookies, the first of 0x%lx bytes; aligned to 0x%llx "
+            "%s, in range %s, needs syncs %s",
             size, ccount, cookie->dmac_size,
-            (u_longlong_t)cookie->dmac_laddress, rflags, DMP_NOSYNC,
             (u_longlong_t)attr->dma_attr_align,
-            (u_longlong_t)attr->dma_attr_addr_lo,
-            (u_longlong_t)attr->dma_attr_addr_hi);
+            (a & (attr->dma_attr_align - 1)) == 0 ? "yes" : "no",
+            a >= attr->dma_attr_addr_lo &&
+            a + size - 1 <= attr->dma_attr_addr_hi ? "yes" : "no",
+            (rflags & DMP_NOSYNC) == DMP_NOSYNC ? "no" : "yes");
     }
 }
 
@@ -282,9 +285,10 @@ uvm_dma_bind(dev_info_t *dip, const ddi_dma_attr_t *attr, page_t **shadow,
 }
 
 /*
- * Does the GPU see system memory through a remapping IOMMU?  Bind two pages
- * and compare bus with physical addresses; one equal pair could be chance.
- * A probe that cannot finish counts as remapped, without being cached.
+ * Does the GPU see system memory through a remapping IOMMU?  The arm64 SMMU
+ * driver can say.  Otherwise bind two pages and compare bus with physical
+ * addresses; one equal pair could be chance.  A probe that cannot finish
+ * counts as remapped, without being cached.
  */
 static boolean_t
 uvm_dma_remapped(dev_info_t *dip)
@@ -293,6 +297,7 @@ uvm_dma_remapped(dev_info_t *dip)
     ddi_dma_handle_t h;
     page_t *pp[2] = { NULL, NULL };
     boolean_t remap = B_FALSE, known = B_TRUE, stuck;
+    boolean_t (*says)(dev_info_t *);
     uint_t i;
 
     mutex_enter(&uvm_dma_lock);
@@ -302,6 +307,13 @@ uvm_dma_remapped(dev_info_t *dip)
             mutex_exit(&uvm_dma_lock);
             return (remap);
         }
+    }
+
+    says = (boolean_t (*)(dev_info_t *))modlookup("smmu",
+        "smmu_dip_translated");
+    if (says != NULL) {
+        remap = says(dip);
+        goto record;
     }
 
     uvm_dma_attr(&attr, 0, UINT64_MAX, PAGESIZE);
@@ -341,6 +353,7 @@ uvm_dma_remapped(dev_info_t *dip)
         return (B_TRUE);
     }
 
+record:
     for (i = 0; i < UVM_DMA_DEVS; i++) {
         if (uvm_dma_devs[i].dip == NULL) {
             uvm_dma_devs[i].dip = dip;
@@ -467,7 +480,7 @@ linux_dma_unmap_page(struct device *dev, dma_addr_t addr, size_t size)
         mutex_exit(&uvm_dma_map_lock);
         if (uvm_dma_remapped(dev->dip)) {
             dev_err(dev->dip, CE_WARN, "nvidia_uvm: unmap of an unknown "
-                "DMA mapping 0x%llx size 0x%lx", (u_longlong_t)addr, size);
+                "DMA mapping of 0x%lx bytes", size);
         }
         return;
     }
